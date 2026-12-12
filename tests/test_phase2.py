@@ -6,8 +6,9 @@ from unittest.mock import patch
 import requests
 from langgraph.checkpoint.memory import MemorySaver
 
+from scout_agent.analysis import BatchAnalysisResult
 from scout_agent.graph import build_graph
-from scout_agent.nodes import ClarityAssessment
+from scout_agent.nodes import ClarityAssessment, LLMBriefNarrative
 from scout_agent.tools import search_adzuna_jobs
 
 
@@ -65,8 +66,24 @@ def test_adzuna_tool_handles_missing_credentials():
 
 def test_dedupe_and_broaden_loop_stops_after_max_two_retries():
     class _FakeStructured:
+        def __init__(self, schema):
+            self._schema = schema
+
         def invoke(self, _messages):
-            return ClarityAssessment(role="Rust Compiler Engineer", location="Boise", is_clear=True, questions=[])
+            if self._schema is ClarityAssessment:
+                return ClarityAssessment(role="Rust Compiler Engineer", location="Boise", is_clear=True, questions=[])
+            if self._schema is BatchAnalysisResult:
+                return BatchAnalysisResult(postings=[], key_themes=["Niche systems demand"])
+            return LLMBriefNarrative(
+                summary="Niche market with limited postings.",
+                demand_finding="Few postings found even after broadening.",
+                compensation_finding="Limited non-predicted salary data.",
+                skills_finding="Rust and systems skills requested.",
+                employer_finding="Small set of hiring employers.",
+                suggested_job_title="Rust Compiler Engineer",
+                hiring_outlook_rating="Hard to fill",
+                hiring_outlook_reason="Small candidate and posting pool in local market.",
+            )
 
     class _FakeBound:
         def invoke(self, _messages):
@@ -80,8 +97,8 @@ def test_dedupe_and_broaden_loop_stops_after_max_two_retries():
             )
 
     class _FakeLLM:
-        def with_structured_output(self, _schema):
-            return _FakeStructured()
+        def with_structured_output(self, schema):
+            return _FakeStructured(schema)
 
         def bind_tools(self, _tools):
             return _FakeBound()
@@ -96,8 +113,9 @@ def test_dedupe_and_broaden_loop_stops_after_max_two_retries():
 
     with (
         patch("scout_agent.nodes.get_llm", return_value=_FakeLLM()),
+        patch("scout_agent.analysis.get_llm", return_value=_FakeLLM()),
         patch("scout_agent.tools.requests.get", side_effect=responses),
-        patch.dict("os.environ", {"ADZUNA_APP_ID": "id", "ADZUNA_APP_KEY": "key"}),
+        patch.dict("os.environ", {"ADZUNA_APP_ID": "id", "ADZUNA_APP_KEY": "key", "ANALYSIS_BATCH_DELAY": "0"}),
     ):
         graph = build_graph(MemorySaver())
         result = graph.invoke(

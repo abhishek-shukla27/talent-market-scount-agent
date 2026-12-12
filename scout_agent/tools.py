@@ -11,7 +11,7 @@ ADZUNA_BASE_URL = "https://api.adzuna.com/v1/api/jobs"
 SUPPORTED_COUNTRIES = {"us", "gb", "in", "ca", "au", "de", "fr", "nl", "nz", "sg", "za"}
 
 
-def _normalize_posting(raw: dict[str, Any]) -> dict[str, Any]:
+def _normalize_posting(raw: dict[str, Any], country: str = "us") -> dict[str, Any]:
     """Extract a clean, consistent subset of fields from an Adzuna job result."""
     company = raw.get("company") or {}
     location = raw.get("location") or {}
@@ -20,6 +20,7 @@ def _normalize_posting(raw: dict[str, Any]) -> dict[str, Any]:
         "title": str(raw.get("title", "")).strip(),
         "company": str(company.get("display_name", "")).strip() if isinstance(company, dict) else "",
         "location": str(location.get("display_name", "")).strip() if isinstance(location, dict) else "",
+        "country": country,
         "salary_min": raw.get("salary_min"),
         "salary_max": raw.get("salary_max"),
         "salary_is_predicted": str(raw.get("salary_is_predicted", "0")) == "1",
@@ -130,7 +131,7 @@ def search_adzuna_jobs(
         }
 
     raw_results = payload.get("results", [])
-    normalized = [_normalize_posting(item) for item in raw_results if isinstance(item, dict)]
+    normalized = [_normalize_posting(item, country=country_code) for item in raw_results if isinstance(item, dict)]
     return {
         "ok": True,
         "error": None,

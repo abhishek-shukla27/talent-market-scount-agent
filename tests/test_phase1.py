@@ -6,8 +6,27 @@ from unittest.mock import patch
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.types import Command
 
+from scout_agent.analysis import BatchAnalysisResult
 from scout_agent.graph import build_graph
-from scout_agent.nodes import ClarificationMerge, ClarityAssessment, clean_input_text
+from scout_agent.nodes import (
+    ClarificationMerge,
+    ClarityAssessment,
+    LLMBriefNarrative,
+    clean_input_text,
+)
+
+
+def _default_narrative() -> LLMBriefNarrative:
+    return LLMBriefNarrative(
+        summary="Healthy hiring market with active employer demand.",
+        demand_finding="Multiple recent postings found.",
+        compensation_finding="Limited non-predicted salary data disclosed.",
+        skills_finding="SQL and Python appear most often.",
+        employer_finding="Hiring is spread across multiple employers.",
+        suggested_job_title="Data Analyst",
+        hiring_outlook_rating="Competitive",
+        hiring_outlook_reason="Steady demand across several employers.",
+    )
 
 
 class _FakeStructuredLLM:
@@ -20,7 +39,11 @@ class _FakeStructuredLLM:
 
 class _FakeLLM:
     def __init__(self, structured_outputs=None, tool_calls=None):
-        self._structured_outputs = structured_outputs or {}
+        self._structured_outputs = {
+            BatchAnalysisResult: BatchAnalysisResult(postings=[], key_themes=["Active market"]),
+            LLMBriefNarrative: _default_narrative(),
+            **(structured_outputs or {}),
+        }
         self._tool_calls = tool_calls or []
 
     def with_structured_output(self, schema):
@@ -67,8 +90,9 @@ def test_clear_request_skips_clarify():
 
     with (
         patch("scout_agent.nodes.get_llm", return_value=fake_llm),
+        patch("scout_agent.analysis.get_llm", return_value=fake_llm),
         patch("scout_agent.tools.requests.get") as mock_get,
-        patch.dict("os.environ", {"ADZUNA_APP_ID": "test-id", "ADZUNA_APP_KEY": "test-key"}),
+        patch.dict("os.environ", {"ADZUNA_APP_ID": "test-id", "ADZUNA_APP_KEY": "test-key", "ANALYSIS_BATCH_DELAY": "0"}),
     ):
         mock_get.return_value = SimpleNamespace(
             status_code=200,
@@ -120,8 +144,9 @@ def test_quoted_ambiguous_request_pauses_and_resumes_on_same_thread():
 
     with (
         patch("scout_agent.nodes.get_llm", return_value=intake_llm),
+        patch("scout_agent.analysis.get_llm", return_value=intake_llm),
         patch("scout_agent.tools.requests.get") as mock_get,
-        patch.dict("os.environ", {"ADZUNA_APP_ID": "test-id", "ADZUNA_APP_KEY": "test-key"}),
+        patch.dict("os.environ", {"ADZUNA_APP_ID": "test-id", "ADZUNA_APP_KEY": "test-key", "ANALYSIS_BATCH_DELAY": "0"}),
     ):
         mock_get.return_value = SimpleNamespace(
             status_code=200,
@@ -184,8 +209,9 @@ def test_vague_clarification_answer_records_assumption():
 
     with (
         patch("scout_agent.nodes.get_llm", return_value=fake_llm),
+        patch("scout_agent.analysis.get_llm", return_value=fake_llm),
         patch("scout_agent.tools.requests.get") as mock_get,
-        patch.dict("os.environ", {"ADZUNA_APP_ID": "test-id", "ADZUNA_APP_KEY": "test-key"}),
+        patch.dict("os.environ", {"ADZUNA_APP_ID": "test-id", "ADZUNA_APP_KEY": "test-key", "ANALYSIS_BATCH_DELAY": "0"}),
     ):
         mock_get.return_value = SimpleNamespace(
             status_code=200,

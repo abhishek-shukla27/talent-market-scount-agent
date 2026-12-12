@@ -1,5 +1,6 @@
 """LangGraph nodes, structured-output schemas, and routing for the Scout Agent."""
 
+import os
 import re
 from typing import Any, Literal, Optional
 
@@ -7,7 +8,21 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.types import interrupt
 from pydantic import BaseModel, Field
 
-from scout_agent.llm import get_llm
+from scout_agent.analysis import (
+    DEFAULT_BATCH_SIZE,
+    analyse_postings_in_batches,
+    compute_market_stats,
+)
+from scout_agent.brief import (
+    BriefInsight,
+    BriefRecommendations,
+    HiringOutlook,
+    MarketBrief,
+    OutlookRating,
+    RunNotes,
+    render_brief_markdown,
+)
+from scout_agent.llm import get_llm, invoke_with_retry
 from scout_agent.state import FetchAttempt, ScoutState, SearchPlan
 from scout_agent.tools import search_adzuna_jobs
 
@@ -54,10 +69,24 @@ class ClarificationMerge(BaseModel):
     )
 
 
+class LLMBriefNarrative(BaseModel):
+    """Qualitative narrative fields generated from Python-computed market statistics."""
+
+    summary: str = Field(description="2-3 sentences summarizing demand, pay, and competition for this role.")
+    demand_finding: str = Field(description="1-2 sentences summarizing posting volume and recency.")
+    compensation_finding: str = Field(
+        description="1-2 sentences summarizing disclosed annual pay, or explicitly stating little/no salary data."
+    )
+    skills_finding: str = Field(description="1-2 sentences summarizing the most requested skills and themes.")
+    employer_finding: str = Field(description="1-2 sentences summarizing top hiring employers.")
+    suggested_job_title: str = Field(description="Clear, market-aligned job title to use in the posting.")
+    hiring_outlook_rating: OutlookRating
+    hiring_outlook_reason: str = Field(description="One-line reason supporting the hiring outlook rating.")
+
+
 def clean_input_text(value: str) -> str:
     """Strip surrounding quotes and collapse extra whitespace."""
     text = str(value or "").strip()
-    # Repeatedly strip wrapping ASCII or curly quotes and whitespace around them.
     quote_chars = "\"'`“”‘’"
     while len(text) >= 2 and text[0] in quote_chars and text[-1] in quote_chars:
         text = text[1:-1].strip()
@@ -114,12 +143,32 @@ def _dedupe_postings(
     return merged, new_count
 
 
+def _format_salary_band(salary: dict[str, Any]) -> str:
+    """Format recommended annual salary band strictly from Python-computed statistics."""
+    status = salary.get("status", "none")
+    currency = salary.get("currency", "USD")
+    if status == "none":
+        return f"No non-predicted {currency} salary data disclosed; benchmark pay before publishing."
+    if status == "insufficient":
+        count = salary.get("disclosed_count", 0)
+        smin = salary.get("min")
+        smax = salary.get("max")
+        if smin == smax:
+            return f"Insufficient data ({count} posting(s) at {currency} {smin:,}/year); verify locally."
+        return f"Insufficient data (only {count} posting(s): {currency} {smin:,}-{smax:,}/year); verify locally."
+    q1 = salary["q1"]
+    q3 = salary["q3"]
+    median = salary["median"]
+    return f"{currency} {q1:,} - {q3:,} / year (middle 50%; median {currency} {median:,})"
+
+
 def intake_node(state: ScoutState) -> dict[str, Any]:
     """Step 1: Clean the hiring request and use LLM structured output to check clarity."""
     raw_request = clean_input_text(state.get("raw_request", ""))
 
     llm = get_llm(temperature=0.0).with_structured_output(ClarityAssessment)
-    assessment: ClarityAssessment = llm.invoke(
+    assessment: ClarityAssessment = invoke_with_retry(
+        llm,
         [
             SystemMessage(
                 content=(
@@ -134,7 +183,7 @@ def intake_node(state: ScoutState) -> dict[str, Any]:
                 )
             ),
             HumanMessage(content=f"Hiring request: {raw_request}"),
-        ]
+        ],
     )
 
     role = clean_input_text(state.get("role") or assessment.role)
@@ -202,7 +251,8 @@ def clarify_node(state: ScoutState) -> dict[str, Any]:
     else:
         answer_text = clean_input_text(str(answer or ""))
         llm = get_llm(temperature=0.0).with_structured_output(ClarificationMerge)
-        merged: ClarificationMerge = llm.invoke(
+        merged: ClarificationMerge = invoke_with_retry(
+            llm,
             [
                 SystemMessage(
                     content=(
@@ -222,7 +272,7 @@ def clarify_node(state: ScoutState) -> dict[str, Any]:
                         f"User answer: {answer_text}"
                     )
                 ),
-            ]
+            ],
         )
         role = clean_input_text(merged.role) or role
         location = clean_input_text(merged.location) or location
@@ -278,7 +328,8 @@ def fetch_postings_node(state: ScoutState) -> dict[str, Any]:
     retry_count = state.get("retry_count", 0)
 
     llm_with_tools = get_llm(temperature=0.0).bind_tools([search_adzuna_jobs])
-    response = llm_with_tools.invoke(
+    response = invoke_with_retry(
+        llm_with_tools,
         [
             SystemMessage(
                 content=(
@@ -301,12 +352,11 @@ def fetch_postings_node(state: ScoutState) -> dict[str, Any]:
                     f"(target minimum: {MIN_UNIQUE_POSTINGS})."
                 )
             ),
-        ]
+        ],
     )
 
     tool_calls = getattr(response, "tool_calls", None) or []
     if not tool_calls:
-        # Fallback if the model replied with text instead of a tool call.
         title_variants = plan.get("title_variants") or [state.get("role", "")]
         tool_calls = [
             {
@@ -379,53 +429,152 @@ def broaden_search_node(state: ScoutState) -> dict[str, Any]:
 
 
 def analyse_batches_node(state: ScoutState) -> dict[str, Any]:
-    """Step 4 (Phase 3 placeholder): Summarizes fetched posting counts until Phase 3."""
+    """Step 4: Compute market stats in Python and extract skills in batches via LLM."""
     postings = state.get("postings", [])
+    plan = state.get("search_plan", {})
+    assumptions = list(state.get("assumptions", []))
+
+    stats = compute_market_stats(
+        postings,
+        country_code=plan.get("country_code", "us"),
+        preferred_currency=state.get("currency"),
+    )
+    for note in stats["salary"].get("notes", []):
+        if note not in assumptions and ("Annualized" in note):
+            assumptions.append(note)
+
+    batch_size = max(1, int(os.getenv("ANALYSIS_BATCH_SIZE", str(DEFAULT_BATCH_SIZE))))
+    batch_delay = float(os.getenv("ANALYSIS_BATCH_DELAY", "1.0"))
+
+    skill_analysis = analyse_postings_in_batches(
+        postings,
+        role=state.get("role", ""),
+        location=state.get("location", ""),
+        batch_size=batch_size,
+        batch_delay=batch_delay,
+    )
+
+    stats["top_skills"] = skill_analysis["top_skills"]
+    stats["key_themes"] = skill_analysis["key_themes"]
+    stats["batches_processed"] = skill_analysis["batches_processed"]
+    stats["batch_size"] = skill_analysis["batch_size"]
+
     return {
-        "computed_stats": {
-            "total_postings": len(postings),
-            "note": "Phase 2 complete — batched analysis and salary stats will be added in Phase 3.",
-        }
+        "batch_analyses": skill_analysis["raw_batches"],
+        "computed_stats": stats,
+        "assumptions": assumptions,
     }
 
 
 def write_brief_node(state: ScoutState) -> dict[str, Any]:
-    """Step 5 (Phase 3 placeholder): Formats Phase 2 fetch summary until Phase 3."""
+    """Step 5: Generate validated Pydantic MarketBrief (JSON + Markdown) from computed stats."""
     role = state.get("role", "")
     location = state.get("location", "")
     postings = state.get("postings", [])
-    attempts = state.get("fetch_attempts", [])
+    stats = state.get("computed_stats", {})
     api_errors = state.get("api_errors", [])
     assumptions = list(state.get("assumptions", []))
 
     if len(postings) < MIN_UNIQUE_POSTINGS and state.get("retry_count", 0) >= MAX_BROADEN_RETRIES:
-        assumptions.append(
+        msg = (
             f"Only {len(postings)} unique postings found after {MAX_BROADEN_RETRIES} broaden retries; "
-            "brief should note thin market evidence."
+            "evidence is limited."
         )
+        if msg not in assumptions:
+            assumptions.append(msg)
 
-    brief_json = {
-        "status": "phase_2_fetch_complete",
-        "role": role,
-        "location": location,
-        "postings_count": len(postings),
-        "retry_count": state.get("retry_count", 0),
-        "fetch_attempts": attempts,
-        "api_errors": api_errors,
-        "assumptions": assumptions,
-    }
-    brief_markdown = (
-        f"# Talent Market Brief (Phase 2 Fetch Summary)\n\n"
-        f"- **Role**: {role}\n"
-        f"- **Location**: {location or 'Unspecified'}\n"
-        f"- **Unique Postings Collected**: {len(postings)}\n"
-        f"- **Broaden Retries Used**: {state.get('retry_count', 0)}\n"
-        f"- **API Errors**: {api_errors or 'None'}\n"
+    salary = stats.get("salary", {})
+    confidence = stats.get("confidence", {})
+    top_skills_data = stats.get("top_skills", [])
+    top_skill_names = [s["skill"] for s in top_skills_data[:8]]
+    total_postings = stats.get("total_postings", len(postings))
+    salary_band = _format_salary_band(salary)
+
+    llm = get_llm(temperature=0.0).with_structured_output(LLMBriefNarrative)
+    narrative: LLMBriefNarrative = invoke_with_retry(
+        llm,
+        [
+            SystemMessage(
+                content=(
+                    "You write concise, client-ready talent market briefs for a recruiting CSM advising an employer "
+                    "(write for the hiring employer/client, not for job seekers). "
+                    "Use ONLY the numbers provided in Computed Market Stats—NEVER invent salary figures, "
+                    "counts, or percentages. If salary status is 'none' or 'insufficient', explicitly state "
+                    "that there is little or no non-predicted salary data."
+                )
+            ),
+            HumanMessage(
+                content=(
+                    f"Role: {role}\n"
+                    f"Location: {location or 'Unspecified'}\n"
+                    f"Seniority: {state.get('seniority')}\n"
+                    f"Work mode: {state.get('work_mode')}\n"
+                    f"Computed Market Stats: {stats}\n"
+                    f"Assumptions: {assumptions}\n"
+                    f"API Errors: {api_errors}"
+                )
+            ),
+        ],
     )
+
+    insights = [
+        BriefInsight(
+            category="Demand & Volume",
+            finding=narrative.demand_finding,
+            confidence=confidence.get("demand", "Low"),
+            posting_count=total_postings,
+        ),
+        BriefInsight(
+            category="Compensation",
+            finding=narrative.compensation_finding,
+            confidence=confidence.get("compensation", "Low"),
+            posting_count=int(salary.get("disclosed_count", 0)),
+        ),
+        BriefInsight(
+            category="Skills",
+            finding=narrative.skills_finding,
+            confidence=confidence.get("skills", "Low"),
+            posting_count=total_postings,
+        ),
+        BriefInsight(
+            category="Top Employers",
+            finding=narrative.employer_finding,
+            confidence=confidence.get("employers", "Low"),
+            posting_count=total_postings,
+        ),
+    ]
+
+    questions_asked = state.get("clarifying_questions", []) if state.get("clarification_completed") else []
+    brief = MarketBrief(
+        role=role,
+        location=location or "Unspecified",
+        summary=narrative.summary,
+        insights=insights,
+        recommendations=BriefRecommendations(
+            suggested_job_title=narrative.suggested_job_title,
+            salary_band=salary_band,
+            top_skills=top_skill_names,
+        ),
+        hiring_outlook=HiringOutlook(
+            rating=narrative.hiring_outlook_rating,
+            reason=narrative.hiring_outlook_reason,
+        ),
+        run_notes=RunNotes(
+            questions_asked=questions_asked,
+            answers_given=state.get("clarification_answers"),
+            postings_analysed=total_postings,
+            non_predicted_salary_postings=int(salary.get("disclosed_count", 0)),
+            predicted_salaries_excluded=int(salary.get("predicted_excluded_count", 0)),
+            confidence_thresholds=stats.get("confidence_thresholds", ""),
+            api_errors=api_errors,
+            assumptions=assumptions,
+        ),
+    )
+
     return {
         "assumptions": assumptions,
-        "brief_json": brief_json,
-        "brief_markdown": brief_markdown,
+        "brief_json": brief.model_dump(),
+        "brief_markdown": render_brief_markdown(brief),
     }
 
 

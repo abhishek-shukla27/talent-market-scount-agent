@@ -1,5 +1,6 @@
-"""CLI runner demonstrating Phase 1 HITL pause/resume and Phase 2 Adzuna fetching."""
+"""CLI runner for the Talent Market Scout Agent."""
 
+import json
 import sys
 import uuid
 
@@ -30,7 +31,7 @@ def run_request(raw_request: str) -> dict:
     return result
 
 
-def print_phase2_summary(final_state: dict) -> None:
+def print_fetch_summary(final_state: dict) -> None:
     """Print per-attempt fetch counts and up to 3 sample postings."""
     attempts = final_state.get("fetch_attempts", [])
     postings = final_state.get("postings", [])
@@ -75,9 +76,20 @@ def main() -> None:
             request = "Engineer, Texas"
 
     final_state = run_request(request)
-    print_phase2_summary(final_state)
-    print("\n--- Final Output ---")
+    print_fetch_summary(final_state)
+
+    stats = final_state.get("computed_stats", {})
+    print(
+        f"\n--- Analysis Info ---\n"
+        f"  Batches processed: {stats.get('batches_processed', 0)} "
+        f"(batch_size={stats.get('batch_size', 0)})"
+    )
+
+    print("\n--- Market Brief (Markdown) ---")
     print(final_state.get("brief_markdown", ""))
+
+    print("\n--- Market Brief (JSON) ---")
+    print(json.dumps(final_state.get("brief_json", {}), indent=2))
 
 
 if __name__ == "__main__":
