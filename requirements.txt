@@ -1,0 +1,8 @@
+langgraph>=1.1.0
+langchain>=1.2.0
+langchain-core>=1.2.0
+langchain-groq>=1.1.0
+pydantic>=2.10.0
+python-dotenv>=1.0.1
+requests>=2.32.0
+pytest>=8.0.0
