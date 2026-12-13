@@ -443,8 +443,8 @@ def analyse_batches_node(state: ScoutState) -> dict[str, Any]:
         if note not in assumptions and ("Annualized" in note):
             assumptions.append(note)
 
-    batch_size = max(1, int(os.getenv("ANALYSIS_BATCH_SIZE", str(DEFAULT_BATCH_SIZE))))
-    batch_delay = float(os.getenv("ANALYSIS_BATCH_DELAY", "1.0"))
+    batch_size = max(1, int(os.getenv("ANALYSIS_BATCH_SIZE") or DEFAULT_BATCH_SIZE))
+    batch_delay = float(os.getenv("ANALYSIS_BATCH_DELAY") or 1.0)
 
     skill_analysis = analyse_postings_in_batches(
         postings,

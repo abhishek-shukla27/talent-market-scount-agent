@@ -1,0 +1,59 @@
+{
+  "role": "Data Analyst",
+  "location": "Bangalore",
+  "summary": "Bangalore’s Data Analyst market is active, with 50 open roles and a steady flow of new listings. Salary data from five disclosed offers clusters around INR 1.45 M median, indicating competitive but attainable compensation. The mix of AI, data‑science, and BI tool requirements suggests a moderately competitive talent pool, yet the volume of postings makes hiring favourable.",
+  "insights": [
+    {
+      "category": "Demand & Volume",
+      "finding": "There are 50 active Data Analyst postings in Bangalore, with 16 added in the last week and all 50 posted within the past month, showing strong and fresh market activity.",
+      "confidence": "High",
+      "posting_count": 50
+    },
+    {
+      "category": "Compensation",
+      "finding": "Five recent postings (10% of the sample) disclose annual salaries ranging from INR 600 k to INR 1.95 M, with a median of INR 1.45 M.",
+      "confidence": "Low",
+      "posting_count": 5
+    },
+    {
+      "category": "Skills",
+      "finding": "Employers consistently seek AI, Data Science and SQL expertise, complemented by Power BI, Python, Azure and cloud‑oriented tools such as Databricks and PySpark.",
+      "confidence": "High",
+      "posting_count": 50
+    },
+    {
+      "category": "Top Employers",
+      "finding": "The most active hiring firms are Eurofins GSC IT DC (3 roles), Smiths Detection (2), IBM (2) and Euromonitor (2).",
+      "confidence": "High",
+      "posting_count": 50
+    }
+  ],
+  "recommendations": {
+    "suggested_job_title": "Data Analyst",
+    "salary_band": "INR 1,100,000 - 1,600,000 / year (middle 50%; median INR 1,450,000)",
+    "top_skills": [
+      "Artificial Intelligence",
+      "Data Science",
+      "SQL",
+      "Application Development",
+      "Business Intelligence",
+      "Data Analytics",
+      "Data Visualization",
+      "Intelligent Automation"
+    ]
+  },
+  "hiring_outlook": {
+    "rating": "Favourable",
+    "reason": "High posting volume and recent listings signal robust demand for Data Analysts in Bangalore."
+  },
+  "run_notes": {
+    "questions_asked": [],
+    "answers_given": null,
+    "postings_analysed": 50,
+    "non_predicted_salary_postings": 5,
+    "predicted_salaries_excluded": 0,
+    "confidence_thresholds": "High: >= 25 postings (strong sample); Medium: 10-24 postings (partial evidence, share with caveat); Low: < 10 postings (thin evidence, directional only).",
+    "api_errors": [],
+    "assumptions": []
+  }
+}
