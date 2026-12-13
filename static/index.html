@@ -1,0 +1,500 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Talent Market Scout Agent</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-50 text-slate-900 min-h-screen">
+  <div class="max-w-5xl mx-auto px-4 py-8 space-y-6">
+    <!-- Header -->
+    <header class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-200 pb-4">
+      <div>
+        <h1 class="text-2xl font-bold tracking-tight text-slate-900">Talent Market Scout</h1>
+        <p class="text-sm text-slate-600">Evidence-backed hiring briefs from live Adzuna job postings</p>
+      </div>
+      <button
+        id="resetBtn"
+        type="button"
+        class="hidden self-start sm:self-auto px-3 py-1.5 text-sm font-medium rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+      >
+        New Search
+      </button>
+    </header>
+
+    <!-- Search Input Card -->
+    <section class="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-4">
+      <form id="startForm" class="flex flex-col sm:flex-row gap-3">
+        <input
+          id="requestInput"
+          type="text"
+          placeholder="e.g. Data Analyst, Bangalore or Engineer, Texas"
+          class="flex-1 rounded-lg border border-slate-300 px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
+          required
+        />
+        <button
+          id="startBtn"
+          type="submit"
+          class="px-5 py-2.5 rounded-lg bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed"
+        >
+          Run Scout
+        </button>
+      </form>
+      <div class="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+        <span>Try:</span>
+        <button type="button" data-example="Data Analyst, Bangalore" class="example-btn px-2.5 py-1 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700">
+          Data Analyst, Bangalore
+        </button>
+        <button type="button" data-example="Engineer, Texas" class="example-btn px-2.5 py-1 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700">
+          Engineer, Texas
+        </button>
+        <button type="button" data-example="Senior Python Backend Engineer, London" class="example-btn px-2.5 py-1 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700">
+          Senior Python Backend Engineer, London
+        </button>
+      </div>
+    </section>
+
+    <!-- Error Banner -->
+    <div id="errorBox" class="hidden rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800 flex items-start justify-between gap-3">
+      <span id="errorText"></span>
+      <button id="dismissErrorBtn" type="button" class="text-rose-600 hover:text-rose-800 font-semibold">Dismiss</button>
+    </div>
+
+    <!-- Loading Indicator -->
+    <div id="loadingBox" class="hidden rounded-xl border border-indigo-100 bg-indigo-50 p-5 flex items-center gap-3 text-sm text-indigo-900">
+      <svg class="animate-spin h-5 w-5 text-indigo-600 shrink-0" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+        <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+        <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path>
+      </svg>
+      <span id="loadingText">Analyzing request...</span>
+    </div>
+
+    <!-- Clarification Form Card -->
+    <section id="clarifySection" class="hidden bg-white rounded-xl border border-amber-200 shadow-sm p-5 space-y-4">
+      <div class="flex items-center justify-between gap-2">
+        <div>
+          <span class="inline-block px-2 py-0.5 text-xs font-semibold rounded-full bg-amber-100 text-amber-800 mb-1">
+            Clarification Needed
+          </span>
+          <h2 id="clarifyMessage" class="text-base font-semibold text-slate-900"></h2>
+        </div>
+        <span id="threadBadge" class="text-xs font-mono text-slate-400"></span>
+      </div>
+      <form id="resumeForm" class="space-y-4">
+        <div id="questionsContainer" class="space-y-3"></div>
+        <div class="flex items-center gap-3">
+          <button
+            id="resumeBtn"
+            type="submit"
+            class="px-5 py-2.5 rounded-lg bg-amber-600 text-white text-sm font-semibold hover:bg-amber-700 disabled:opacity-50"
+          >
+            Submit Answers & Continue
+          </button>
+          <span class="text-xs text-slate-500">Resumes the paused LangGraph thread on the server.</span>
+        </div>
+      </form>
+    </section>
+
+    <!-- Brief Dashboard -->
+    <main id="briefSection" class="hidden space-y-5">
+      <!-- Top Summary Header + Outlook + Downloads -->
+      <section class="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-4">
+        <div class="flex flex-col md:flex-row md:items-start md:justify-between gap-4">
+          <div class="space-y-1">
+            <div class="flex flex-wrap items-center gap-2">
+              <h2 id="briefTitle" class="text-xl font-bold text-slate-900"></h2>
+              <span id="outlookBadge" class="px-2.5 py-0.5 text-xs font-semibold rounded-full"></span>
+            </div>
+            <p id="outlookReason" class="text-sm text-slate-600"></p>
+          </div>
+          <div class="flex flex-wrap gap-2 shrink-0">
+            <button
+              id="downloadJsonBtn"
+              type="button"
+              class="px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            >
+              Download JSON
+            </button>
+            <button
+              id="downloadMdBtn"
+              type="button"
+              class="px-3.5 py-2 rounded-lg bg-slate-900 text-xs font-semibold text-white hover:bg-slate-800"
+            >
+              Download Markdown
+            </button>
+          </div>
+        </div>
+
+        <div class="border-t border-slate-100 pt-3">
+          <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1">Summary</h3>
+          <p id="briefSummary" class="text-sm text-slate-800 leading-relaxed"></p>
+        </div>
+      </section>
+
+      <!-- Salary & Top Skills Row -->
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <section class="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-2">
+          <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-500">Recommended Compensation & Title</h3>
+          <p class="text-sm text-slate-600">
+            Suggested Title: <span id="suggestedTitle" class="font-semibold text-slate-900"></span>
+          </p>
+          <p id="salaryBand" class="text-base font-bold text-indigo-700"></p>
+          <p id="salaryMeta" class="text-xs text-slate-500"></p>
+        </section>
+
+        <section class="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-2">
+          <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-500">Top Skills to Lead With</h3>
+          <div id="skillsContainer" class="flex flex-wrap gap-2 pt-1"></div>
+        </section>
+      </div>
+
+      <!-- Insights Grid -->
+      <section class="space-y-3">
+        <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-500 px-1">Market Insights</h3>
+        <div id="insightsGrid" class="grid grid-cols-1 md:grid-cols-2 gap-4"></div>
+      </section>
+
+      <!-- Run Notes -->
+      <section class="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-3">
+        <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-500">Run Notes & Evidence</h3>
+        <dl id="runNotesList" class="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2 text-sm"></dl>
+        <div id="assumptionsBox" class="hidden border-t border-slate-100 pt-3">
+          <h4 class="text-xs font-semibold text-slate-600 mb-1">Assumptions</h4>
+          <ul id="assumptionsList" class="list-disc list-inside text-xs text-slate-600 space-y-1"></ul>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    const state = {
+      threadId: null,
+      briefJson: null,
+      briefMarkdown: "",
+    };
+
+    const el = (id) => document.getElementById(id);
+
+    const startForm = el("startForm");
+    const requestInput = el("requestInput");
+    const startBtn = el("startBtn");
+    const resetBtn = el("resetBtn");
+    const errorBox = el("errorBox");
+    const errorText = el("errorText");
+    const loadingBox = el("loadingBox");
+    const loadingText = el("loadingText");
+    const clarifySection = el("clarifySection");
+    const clarifyMessage = el("clarifyMessage");
+    const threadBadge = el("threadBadge");
+    const questionsContainer = el("questionsContainer");
+    const resumeForm = el("resumeForm");
+    const resumeBtn = el("resumeBtn");
+    const briefSection = el("briefSection");
+
+    function showError(message) {
+      errorText.textContent = message;
+      errorBox.classList.remove("hidden");
+    }
+
+    function clearError() {
+      errorBox.classList.add("hidden");
+      errorText.textContent = "";
+    }
+
+    function setLoading(active, message = "Working...") {
+      startBtn.disabled = active;
+      resumeBtn.disabled = active;
+      loadingText.textContent = message;
+      loadingBox.classList.toggle("hidden", !active);
+    }
+
+    function confidenceBadgeClass(conf) {
+      if (conf === "High") return "bg-emerald-100 text-emerald-800";
+      if (conf === "Medium") return "bg-amber-100 text-amber-800";
+      return "bg-rose-100 text-rose-800";
+    }
+
+    function outlookBadgeClass(rating) {
+      if (rating === "Favourable") return "bg-emerald-100 text-emerald-800";
+      if (rating === "Competitive") return "bg-amber-100 text-amber-800";
+      return "bg-rose-100 text-rose-800";
+    }
+
+    function renderClarification(data) {
+      state.threadId = data.thread_id;
+      briefSection.classList.add("hidden");
+      clarifySection.classList.remove("hidden");
+      resetBtn.classList.remove("hidden");
+
+      clarifyMessage.textContent = data.message || "Please clarify your hiring request:";
+      threadBadge.textContent = `thread: ${data.thread_id}`;
+      questionsContainer.replaceChildren();
+
+      const questions = data.questions && data.questions.length
+        ? data.questions
+        : ["Could you clarify the exact role specialization and target city?"];
+
+      questions.forEach((q, idx) => {
+        const wrapper = document.createElement("div");
+        wrapper.className = "space-y-1";
+
+        const label = document.createElement("label");
+        label.className = "block text-sm font-medium text-slate-800";
+        label.htmlFor = `q-${idx}`;
+        label.textContent = `${idx + 1}. ${q}`;
+
+        const input = document.createElement("input");
+        input.id = `q-${idx}`;
+        input.type = "text";
+        input.placeholder = "Type your answer...";
+        input.className = "question-answer w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500";
+
+        wrapper.appendChild(label);
+        wrapper.appendChild(input);
+        questionsContainer.appendChild(wrapper);
+      });
+
+      const firstInput = questionsContainer.querySelector("input");
+      if (firstInput) firstInput.focus();
+    }
+
+    function addNoteRow(container, label, value) {
+      const div = document.createElement("div");
+      const dt = document.createElement("dt");
+      dt.className = "text-xs font-medium text-slate-500";
+      dt.textContent = label;
+      const dd = document.createElement("dd");
+      dd.className = "text-sm text-slate-800";
+      dd.textContent = value;
+      div.appendChild(dt);
+      div.appendChild(dd);
+      container.appendChild(div);
+    }
+
+    function renderBrief(data) {
+      state.threadId = data.thread_id;
+      state.briefJson = data.brief_json;
+      state.briefMarkdown = data.brief_markdown || "";
+
+      clarifySection.classList.add("hidden");
+      briefSection.classList.remove("hidden");
+      resetBtn.classList.remove("hidden");
+
+      const brief = data.brief_json || {};
+      const outlook = brief.hiring_outlook || {};
+      const recs = brief.recommendations || {};
+      const notes = brief.run_notes || {};
+
+      el("briefTitle").textContent = `${brief.role || "Role"} — ${brief.location || "Market"}`;
+
+      const badge = el("outlookBadge");
+      badge.textContent = outlook.rating || "Unknown";
+      badge.className = `px-2.5 py-0.5 text-xs font-semibold rounded-full ${outlookBadgeClass(outlook.rating)}`;
+      el("outlookReason").textContent = outlook.reason || "";
+      el("briefSummary").textContent = brief.summary || "";
+
+      el("suggestedTitle").textContent = recs.suggested_job_title || brief.role || "";
+      el("salaryBand").textContent = recs.salary_band || "Not available";
+      el("salaryMeta").textContent =
+        `Based on ${notes.non_predicted_salary_postings ?? 0} non-predicted salary postings ` +
+        `(${notes.predicted_salaries_excluded ?? 0} predicted excluded).`;
+
+      const skillsContainer = el("skillsContainer");
+      skillsContainer.replaceChildren();
+      const skills = recs.top_skills || [];
+      if (skills.length === 0) {
+        const empty = document.createElement("span");
+        empty.className = "text-xs text-slate-500";
+        empty.textContent = "No skills extracted.";
+        skillsContainer.appendChild(empty);
+      } else {
+        skills.forEach((skill) => {
+          const pill = document.createElement("span");
+          pill.className = "px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-100 text-xs font-medium";
+          pill.textContent = skill;
+          skillsContainer.appendChild(pill);
+        });
+      }
+
+      const insightsGrid = el("insightsGrid");
+      insightsGrid.replaceChildren();
+      (brief.insights || []).forEach((item) => {
+        const card = document.createElement("div");
+        card.className = "bg-white rounded-xl border border-slate-200 shadow-sm p-4 space-y-2";
+
+        const top = document.createElement("div");
+        top.className = "flex items-center justify-between gap-2";
+
+        const cat = document.createElement("h4");
+        cat.className = "text-sm font-semibold text-slate-900";
+        cat.textContent = item.category;
+
+        const right = document.createElement("div");
+        right.className = "flex items-center gap-1.5";
+
+        const conf = document.createElement("span");
+        conf.className = `px-2 py-0.5 text-xs font-semibold rounded-full ${confidenceBadgeClass(item.confidence)}`;
+        conf.textContent = `${item.confidence} confidence`;
+
+        const count = document.createElement("span");
+        count.className = "px-2 py-0.5 text-xs rounded-full bg-slate-100 text-slate-700";
+        count.textContent = `${item.posting_count} postings`;
+
+        right.appendChild(conf);
+        right.appendChild(count);
+        top.appendChild(cat);
+        top.appendChild(right);
+
+        const body = document.createElement("p");
+        body.className = "text-sm text-slate-700 leading-relaxed";
+        body.textContent = item.finding;
+
+        card.appendChild(top);
+        card.appendChild(body);
+        insightsGrid.appendChild(card);
+      });
+
+      const runNotesList = el("runNotesList");
+      runNotesList.replaceChildren();
+      addNoteRow(runNotesList, "Postings Analysed", String(notes.postings_analysed ?? 0));
+      addNoteRow(runNotesList, "Batches Processed", String(data.batches_processed ?? 0));
+      addNoteRow(
+        runNotesList,
+        "Clarifying Q&A",
+        notes.questions_asked && notes.questions_asked.length
+          ? `${notes.questions_asked.join(" | ")} -> ${notes.answers_given || "None"}`
+          : "None needed"
+      );
+      addNoteRow(runNotesList, "Confidence Thresholds", notes.confidence_thresholds || "");
+      if (notes.api_errors && notes.api_errors.length) {
+        addNoteRow(runNotesList, "API Warnings", notes.api_errors.join("; "));
+      }
+
+      const assumptionsBox = el("assumptionsBox");
+      const assumptionsList = el("assumptionsList");
+      assumptionsList.replaceChildren();
+      if (notes.assumptions && notes.assumptions.length) {
+        notes.assumptions.forEach((a) => {
+          const li = document.createElement("li");
+          li.textContent = a;
+          assumptionsList.appendChild(li);
+        });
+        assumptionsBox.classList.remove("hidden");
+      } else {
+        assumptionsBox.classList.add("hidden");
+      }
+    }
+
+    function downloadFile(filename, content, mimeType) {
+      const blob = new Blob([content], { type: mimeType });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    }
+
+    startForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      clearError();
+      const raw = requestInput.value.trim();
+      if (!raw) {
+        showError("Please enter a hiring request.");
+        return;
+      }
+
+      clarifySection.classList.add("hidden");
+      briefSection.classList.add("hidden");
+      setLoading(true, "Checking request clarity and fetching live Adzuna postings...");
+
+      try {
+        const resp = await fetch("/start", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ request: raw }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+          throw new Error(data.detail || `Server error (${resp.status})`);
+        }
+        if (data.status === "needs_clarification") {
+          renderClarification(data);
+        } else {
+          renderBrief(data);
+        }
+      } catch (err) {
+        showError(err.message || "Failed to start search.");
+      } finally {
+        setLoading(false);
+      }
+    });
+
+    resumeForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      clearError();
+      const inputs = Array.from(questionsContainer.querySelectorAll(".question-answer"));
+      const answers = inputs.map((inp) => inp.value.trim()).filter(Boolean);
+
+      setLoading(true, "Resuming thread, fetching postings, and generating market brief...");
+      try {
+        const resp = await fetch("/resume", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            thread_id: state.threadId,
+            answers: answers.length ? answers : "any",
+          }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+          throw new Error(data.detail || `Server error (${resp.status})`);
+        }
+        if (data.status === "needs_clarification") {
+          renderClarification(data);
+        } else {
+          renderBrief(data);
+        }
+      } catch (err) {
+        showError(err.message || "Failed to resume search.");
+      } finally {
+        setLoading(false);
+      }
+    });
+
+    document.querySelectorAll(".example-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        requestInput.value = btn.dataset.example;
+        requestInput.focus();
+      });
+    });
+
+    resetBtn.addEventListener("click", () => {
+      state.threadId = null;
+      state.briefJson = null;
+      state.briefMarkdown = "";
+      requestInput.value = "";
+      clarifySection.classList.add("hidden");
+      briefSection.classList.add("hidden");
+      resetBtn.classList.add("hidden");
+      clearError();
+      requestInput.focus();
+    });
+
+    el("dismissErrorBtn").addEventListener("click", clearError);
+
+    el("downloadJsonBtn").addEventListener("click", () => {
+      if (!state.briefJson) return;
+      downloadFile("market_brief.json", JSON.stringify(state.briefJson, null, 2) + "\n", "application/json");
+    });
+
+    el("downloadMdBtn").addEventListener("click", () => {
+      if (!state.briefMarkdown) return;
+      downloadFile("market_brief.md", state.briefMarkdown, "text/markdown");
+    });
+  </script>
+</body>
+</html>

@@ -56,6 +56,19 @@ flowchart TD
 
 ## How to Run
 
+### Web UI (FastAPI + Tailwind)
+
+Start the web server:
+```powershell
+.venv\Scripts\python.exe -m uvicorn app:app --reload
+```
+Then open `http://127.0.0.1:8000` in your browser.
+- `POST /start` runs the graph and returns either clarifying questions (`status: "needs_clarification"`) or the completed brief (`status: "completed"`) along with a `thread_id`.
+- `POST /resume` resumes the paused `thread_id` with `Command(resume=...)` using the shared `MemorySaver` checkpointer.
+- The dashboard displays the summary, hiring outlook badge, salary recommendation, top skills, confidence-tagged insights, run notes, and JSON/Markdown download buttons.
+
+### CLI
+
 Clear request (goes straight through without pausing) and save outputs:
 ```powershell
 .venv\Scripts\python.exe main.py "Data Analyst, Bangalore" --save-dir samples/clear_request
@@ -100,4 +113,4 @@ Compensation confidence uses `disclosed_count` (non-predicted salary postings), 
 - **Country & pay-period heuristics**: `_guess_country_code` maps a fixed set of common cities/countries and falls back to `"us"` (though the LLM tool call can override `country`). Hourly/monthly pay conversion uses numeric thresholds (`< 200` for non-INR) and description phrase matching (`"per hour"`, `"per month"`), which can miss non-standard pay formatting.
 - **Single-page default per tool call**: `fetch_postings_node` instructs `results_per_page=50`, so typical runs fetch 50–150 postings depending on how many tool calls/retries occur.
 - **Skill canonicalization**: Known variants map via `SKILL_ALIASES`; less common abbreviations rely on LLM normalization.
-- **CLI only**: No web UI, `Send`-based parallel batching, or long-term LangGraph `Store` memory is included.
+- **CLI + minimal single-page web UI**: Includes a FastAPI + plain JS/Tailwind CDN dashboard (`app.py`, `static/index.html`) and CLI (`main.py`); no `Send`-based parallel batching or long-term LangGraph `Store` cross-run memory is included.
