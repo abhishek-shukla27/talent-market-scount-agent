@@ -12,6 +12,7 @@ from scout_agent.analysis import (
     DEFAULT_BATCH_SIZE,
     analyse_postings_in_batches,
     compute_market_stats,
+    filter_relevant_postings,
 )
 from scout_agent.brief import (
     BriefInsight,
@@ -20,6 +21,7 @@ from scout_agent.brief import (
     MarketBrief,
     OutlookRating,
     RunNotes,
+    SkillCount,
     render_brief_markdown,
 )
 from scout_agent.llm import get_llm, invoke_with_retry
@@ -72,16 +74,33 @@ class ClarificationMerge(BaseModel):
 class LLMBriefNarrative(BaseModel):
     """Qualitative narrative fields generated from Python-computed market statistics."""
 
-    summary: str = Field(description="2-3 sentences summarizing demand, pay, and competition for this role.")
-    demand_finding: str = Field(description="1-2 sentences summarizing posting volume and recency.")
-    compensation_finding: str = Field(
-        description="1-2 sentences summarizing disclosed annual pay, or explicitly stating little/no salary data."
+    summary: str = Field(
+        description=(
+            "2-3 sentences summarizing demand, pay, and hiring difficulty for the employer, "
+            "explicitly consistent with hiring_outlook_rating and noting supply is not measured directly."
+        )
     )
-    skills_finding: str = Field(description="1-2 sentences summarizing the most requested skills and themes.")
+    demand_finding: str = Field(
+        description="1-2 sentences citing Adzuna's total listing count separately from relevant postings analysed and recency."
+    )
+    compensation_finding: str = Field(
+        description=(
+            "1-2 sentences summarizing disclosed annual pay, explicitly calling the band directional "
+            "when fewer than 10 postings disclose non-predicted pay (or stating none if 0)."
+        )
+    )
+    skills_finding: str = Field(
+        description="1-2 sentences naming the top skills with exact posting counts (e.g. 'SQL (32 postings)')."
+    )
     employer_finding: str = Field(description="1-2 sentences summarizing top hiring employers.")
     suggested_job_title: str = Field(description="Clear, market-aligned job title to use in the posting.")
     hiring_outlook_rating: OutlookRating
-    hiring_outlook_reason: str = Field(description="One-line reason supporting the hiring outlook rating.")
+    hiring_outlook_reason: str = Field(
+        description=(
+            "One-line reason weighing demand against inferred talent supply scarcity and pay signals "
+            "(explicitly noting supply is not measured directly)."
+        )
+    )
 
 
 def clean_input_text(value: str) -> str:
@@ -147,19 +166,23 @@ def _format_salary_band(salary: dict[str, Any]) -> str:
     """Format recommended annual salary band strictly from Python-computed statistics."""
     status = salary.get("status", "none")
     currency = salary.get("currency", "USD")
-    if status == "none":
+    count = int(salary.get("disclosed_count", 0))
+    if status == "none" or count == 0:
         return f"No non-predicted {currency} salary data disclosed; benchmark pay before publishing."
-    if status == "insufficient":
-        count = salary.get("disclosed_count", 0)
+    if status == "insufficient" or count < 3:
         smin = salary.get("min")
         smax = salary.get("max")
         if smin == smax:
-            return f"Insufficient data ({count} posting(s) at {currency} {smin:,}/year); verify locally."
-        return f"Insufficient data (only {count} posting(s): {currency} {smin:,}-{smax:,}/year); verify locally."
+            return f"Directional only — insufficient data ({count} posting(s) at {currency} {smin:,}/year); verify locally."
+        return f"Directional only — insufficient data ({count} posting(s): {currency} {smin:,}-{smax:,}/year); verify locally."
+
     q1 = salary["q1"]
     q3 = salary["q3"]
     median = salary["median"]
-    return f"{currency} {q1:,} - {q3:,} / year (middle 50%; median {currency} {median:,})"
+    band = f"{currency} {q1:,} - {q3:,} / year (middle 50%; median {currency} {median:,})"
+    if count < 10:
+        return f"Directional only ({count} postings): {band}"
+    return band
 
 
 def intake_node(state: ScoutState) -> dict[str, Any]:
@@ -173,7 +196,8 @@ def intake_node(state: ScoutState) -> dict[str, Any]:
             SystemMessage(
                 content=(
                     "You are a talent market intake analyst. Extract the hiring role, location, and optional "
-                    "details (seniority, work_mode, currency) from the user's request.\n"
+                    "details (seniority, work_mode, currency) from the user's request. Always preserve the "
+                    "location mentioned (e.g., 'Texas' in 'Engineer, Texas') even when is_clear is False.\n"
                     "Decide whether the request is clear enough to search job postings immediately:\n"
                     "- Clear examples: 'Data Analyst, Bangalore', 'Senior Backend Engineer, Austin TX, remote'.\n"
                     "- Ambiguous examples: 'Engineer, Texas' (generic role like Engineer/Developer/Analyst without "
@@ -210,6 +234,7 @@ def intake_node(state: ScoutState) -> dict[str, Any]:
         "clarifying_questions": questions,
         "clarification_completed": state.get("clarification_completed", False),
         "postings": state.get("postings", []),
+        "adzuna_total_count": state.get("adzuna_total_count"),
         "fetch_attempts": state.get("fetch_attempts", []),
         "retry_count": state.get("retry_count", 0),
         "enough_postings": state.get("enough_postings", False),
@@ -257,8 +282,9 @@ def clarify_node(state: ScoutState) -> dict[str, Any]:
                 SystemMessage(
                     content=(
                         "Update the hiring request fields using the user's clarification answer. "
-                        "Keep existing values if not overridden. If the answer is vague (e.g. 'any', "
-                        "'not sure', empty), set is_vague=True and write a short assumption_note."
+                        "Preserve Current location and Current role unless the user explicitly overrides them. "
+                        "If the answer is vague (e.g. 'any', 'not sure', empty), set is_vague=True and "
+                        "write a short assumption_note."
                     )
                 ),
                 HumanMessage(
@@ -326,6 +352,7 @@ def fetch_postings_node(state: ScoutState) -> dict[str, Any]:
     attempts = list(state.get("fetch_attempts", []))
     api_errors = list(state.get("api_errors", []))
     retry_count = state.get("retry_count", 0)
+    adzuna_total_count = state.get("adzuna_total_count")
 
     llm_with_tools = get_llm(temperature=0.0).bind_tools([search_adzuna_jobs])
     response = invoke_with_retry(
@@ -379,7 +406,14 @@ def fetch_postings_node(state: ScoutState) -> dict[str, Any]:
 
         raw_results = tool_result.get("results", []) if isinstance(tool_result, dict) else []
         raw_returned = len(raw_results)
+        total_avail = tool_result.get("total_available") if isinstance(tool_result, dict) else None
         error_msg = tool_result.get("error") if isinstance(tool_result, dict) else "Invalid tool output"
+
+        if isinstance(total_avail, int):
+            if adzuna_total_count is None:
+                adzuna_total_count = total_avail
+            else:
+                adzuna_total_count = max(adzuna_total_count, total_avail)
 
         if error_msg:
             api_errors.append(error_msg)
@@ -390,6 +424,7 @@ def fetch_postings_node(state: ScoutState) -> dict[str, Any]:
                 attempt=len(attempts) + 1,
                 query=args,
                 raw_returned=raw_returned,
+                total_available=total_avail if isinstance(total_avail, int) else None,
                 new_unique=new_unique,
                 total_unique=len(merged_postings),
                 error=error_msg,
@@ -399,6 +434,7 @@ def fetch_postings_node(state: ScoutState) -> dict[str, Any]:
     enough = len(merged_postings) >= MIN_UNIQUE_POSTINGS
     return {
         "postings": merged_postings,
+        "adzuna_total_count": adzuna_total_count,
         "fetch_attempts": attempts,
         "api_errors": api_errors,
         "enough_postings": enough,
@@ -429,30 +465,38 @@ def broaden_search_node(state: ScoutState) -> dict[str, Any]:
 
 
 def analyse_batches_node(state: ScoutState) -> dict[str, Any]:
-    """Step 4: Compute market stats in Python and extract skills in batches via LLM."""
-    postings = state.get("postings", [])
+    """Step 4: Filter irrelevant postings and extract skills in batches, then compute Python stats."""
+    fetched_postings = state.get("postings", [])
     plan = state.get("search_plan", {})
     assumptions = list(state.get("assumptions", []))
-
-    stats = compute_market_stats(
-        postings,
-        country_code=plan.get("country_code", "us"),
-        preferred_currency=state.get("currency"),
-    )
-    for note in stats["salary"].get("notes", []):
-        if note not in assumptions and ("Annualized" in note):
-            assumptions.append(note)
 
     batch_size = max(1, int(os.getenv("ANALYSIS_BATCH_SIZE") or DEFAULT_BATCH_SIZE))
     batch_delay = float(os.getenv("ANALYSIS_BATCH_DELAY") or 1.0)
 
     skill_analysis = analyse_postings_in_batches(
-        postings,
+        fetched_postings,
         role=state.get("role", ""),
         location=state.get("location", ""),
         batch_size=batch_size,
         batch_delay=batch_delay,
     )
+
+    irrelevant_ids = set(skill_analysis.get("irrelevant_ids", []))
+    relevant_postings, removed_postings = filter_relevant_postings(fetched_postings, irrelevant_ids)
+
+    stats = compute_market_stats(
+        relevant_postings,
+        country_code=plan.get("country_code", "us"),
+        preferred_currency=state.get("currency"),
+        top_skills=skill_analysis["top_skills"],
+        adzuna_total_count=state.get("adzuna_total_count"),
+        fetched_count=len(fetched_postings),
+        irrelevant_removed_count=len(removed_postings),
+    )
+
+    for note in stats["salary"].get("notes", []):
+        if note not in assumptions and ("Annualized" in note):
+            assumptions.append(note)
 
     stats["top_skills"] = skill_analysis["top_skills"]
     stats["key_themes"] = skill_analysis["key_themes"]
@@ -460,10 +504,56 @@ def analyse_batches_node(state: ScoutState) -> dict[str, Any]:
     stats["batch_size"] = skill_analysis["batch_size"]
 
     return {
+        "postings": relevant_postings,
         "batch_analyses": skill_analysis["raw_batches"],
         "computed_stats": stats,
         "assumptions": assumptions,
     }
+
+
+def _build_run_assumptions(
+    state: ScoutState, stats: dict[str, Any], existing: list[str]
+) -> list[str]:
+    """Assemble real, concrete assumptions made during search, filtering, and pay analysis."""
+    assumptions = list(existing)
+    plan = state.get("search_plan", {})
+    salary = stats.get("salary", {})
+    recency = stats.get("recency", {})
+
+    currency = salary.get("currency", "USD")
+    country_code = stats.get("country_code", plan.get("country_code", "us"))
+    predicted_excluded = int(salary.get("predicted_excluded_count", 0))
+    days_back = plan.get("days_back", 30)
+    newest = recency.get("newest_date")
+    oldest = recency.get("oldest_date")
+    fetched = int(stats.get("postings_fetched", len(state.get("postings", []))))
+    removed = int(stats.get("irrelevant_removed_count", 0))
+    analysed = int(stats.get("total_postings", len(state.get("postings", []))))
+    adzuna_total = stats.get("adzuna_total_count")
+
+    date_span = f" (fetched postings dated {oldest} to {newest})" if (oldest and newest) else ""
+    total_clause = f" out of {adzuna_total} total Adzuna listings" if adzuna_total is not None else ""
+
+    standard_notes = [
+        f"Currency: pay statistics are reported in single currency {currency} (from Adzuna '{country_code}' endpoint).",
+        f"Annual pay: all salary figures are normalized to annual pay; {predicted_excluded} Adzuna predicted salary estimate(s) were excluded.",
+        f"Date range: searched postings from the last {days_back} days{date_span}.",
+        f"Fetch limit: Adzuna API requests were capped at 50 results per call ({fetched} unique fetched, {removed} irrelevant removed, {analysed} analysed{total_clause}).",
+        "Supply signal: talent supply is not measured directly from job listings; hiring outlook is inferred from demand volume, employer competition, skill specialization, and pay signals.",
+    ]
+
+    for note in standard_notes:
+        if note not in assumptions:
+            assumptions.append(note)
+
+    if len(state.get("postings", [])) < MIN_UNIQUE_POSTINGS and state.get("retry_count", 0) >= MAX_BROADEN_RETRIES:
+        thin_msg = (
+            f"Thin posting volume: only {analysed} relevant postings remained after {MAX_BROADEN_RETRIES} broaden retries."
+        )
+        if thin_msg not in assumptions:
+            assumptions.append(thin_msg)
+
+    return assumptions
 
 
 def write_brief_node(state: ScoutState) -> dict[str, Any]:
@@ -473,20 +563,17 @@ def write_brief_node(state: ScoutState) -> dict[str, Any]:
     postings = state.get("postings", [])
     stats = state.get("computed_stats", {})
     api_errors = state.get("api_errors", [])
-    assumptions = list(state.get("assumptions", []))
-
-    if len(postings) < MIN_UNIQUE_POSTINGS and state.get("retry_count", 0) >= MAX_BROADEN_RETRIES:
-        msg = (
-            f"Only {len(postings)} unique postings found after {MAX_BROADEN_RETRIES} broaden retries; "
-            "evidence is limited."
-        )
-        if msg not in assumptions:
-            assumptions.append(msg)
+    assumptions = _build_run_assumptions(state, stats, list(state.get("assumptions", [])))
 
     salary = stats.get("salary", {})
+    conf_details = stats.get("confidence_details", {})
     confidence = stats.get("confidence", {})
     top_skills_data = stats.get("top_skills", [])
     top_skill_names = [s["skill"] for s in top_skills_data[:8]]
+    top_skills_with_counts = [
+        SkillCount(skill=s["skill"], posting_count=s["count"], share_pct=s["share_pct"])
+        for s in top_skills_data[:8]
+    ]
     total_postings = stats.get("total_postings", len(postings))
     salary_band = _format_salary_band(salary)
 
@@ -497,10 +584,21 @@ def write_brief_node(state: ScoutState) -> dict[str, Any]:
             SystemMessage(
                 content=(
                     "You write concise, client-ready talent market briefs for a recruiting CSM advising an employer "
-                    "(write for the hiring employer/client, not for job seekers). "
-                    "Use ONLY the numbers provided in Computed Market Stats—NEVER invent salary figures, "
-                    "counts, or percentages. If salary status is 'none' or 'insufficient', explicitly state "
-                    "that there is little or no non-predicted salary data."
+                    "(write from the employer's hiring perspective, not for job seekers).\n"
+                    "Follow these rules strictly:\n"
+                    "1. Use ONLY numbers from Computed Market Stats—never invent counts or salaries.\n"
+                    "2. Hiring outlook ('Favourable', 'Competitive', or 'Hard to fill'): evaluate employer hiring "
+                    "difficulty using these exact definitions:\n"
+                    "   - Favourable: plenty of talent relative to demand; standard pay is competitive (moderate demand, generalist skills).\n"
+                    "   - Competitive: many employers chasing the same profile (high employer count / high opening volume like 100+ listings); pay and ad quality matter.\n"
+                    "   - Hard to fill: scarce/specialized talent (e.g., niche AI/LLM/Prompt Engineering) or high demand with premium/wide pay spread.\n"
+                    "   NEVER pick Favourable just because posting volume is high (high demand with many employers means Competitive or Hard to fill). "
+                    "In BOTH summary and hiring_outlook_reason, explicitly state that talent supply is not measured directly.\n"
+                    "3. Keep 'summary' strictly consistent with 'hiring_outlook_rating'.\n"
+                    "4. In 'demand_finding', report Adzuna's total listing count (adzuna_total_count) separately from "
+                    "the relevant postings analysed.\n"
+                    "5. In 'skills_finding', state how many postings mention the top skills (e.g. 'SQL (32 postings)').\n"
+                    "6. In 'compensation_finding', if disclosed_count < 10, explicitly say the salary band is directional only."
                 )
             ),
             HumanMessage(
@@ -522,24 +620,28 @@ def write_brief_node(state: ScoutState) -> dict[str, Any]:
             category="Demand & Volume",
             finding=narrative.demand_finding,
             confidence=confidence.get("demand", "Low"),
+            confidence_reason=conf_details.get("demand", {}).get("reason", ""),
             posting_count=total_postings,
         ),
         BriefInsight(
             category="Compensation",
             finding=narrative.compensation_finding,
             confidence=confidence.get("compensation", "Low"),
+            confidence_reason=conf_details.get("compensation", {}).get("reason", ""),
             posting_count=int(salary.get("disclosed_count", 0)),
         ),
         BriefInsight(
             category="Skills",
             finding=narrative.skills_finding,
             confidence=confidence.get("skills", "Low"),
+            confidence_reason=conf_details.get("skills", {}).get("reason", ""),
             posting_count=total_postings,
         ),
         BriefInsight(
             category="Top Employers",
             finding=narrative.employer_finding,
             confidence=confidence.get("employers", "Low"),
+            confidence_reason=conf_details.get("employers", {}).get("reason", ""),
             posting_count=total_postings,
         ),
     ]
@@ -554,6 +656,7 @@ def write_brief_node(state: ScoutState) -> dict[str, Any]:
             suggested_job_title=narrative.suggested_job_title,
             salary_band=salary_band,
             top_skills=top_skill_names,
+            top_skills_with_counts=top_skills_with_counts,
         ),
         hiring_outlook=HiringOutlook(
             rating=narrative.hiring_outlook_rating,
@@ -562,6 +665,9 @@ def write_brief_node(state: ScoutState) -> dict[str, Any]:
         run_notes=RunNotes(
             questions_asked=questions_asked,
             answers_given=state.get("clarification_answers"),
+            adzuna_total_count=stats.get("adzuna_total_count"),
+            postings_fetched=int(stats.get("postings_fetched", total_postings)),
+            irrelevant_postings_removed=int(stats.get("irrelevant_removed_count", 0)),
             postings_analysed=total_postings,
             non_predicted_salary_postings=int(salary.get("disclosed_count", 0)),
             predicted_salaries_excluded=int(salary.get("predicted_excluded_count", 0)),

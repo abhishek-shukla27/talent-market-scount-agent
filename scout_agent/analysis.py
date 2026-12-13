@@ -1,4 +1,4 @@
-"""Deterministic market statistics and batched LLM skill extraction."""
+"""Deterministic market statistics and batched LLM skill & relevance extraction."""
 
 import re
 import statistics
@@ -15,13 +15,14 @@ from scout_agent.llm import get_llm, invoke_with_retry
 
 DEFAULT_BATCH_SIZE = 15
 
-# Clear, documented thresholds computed strictly in Python from real posting counts.
+# Clear, documented thresholds computed strictly in Python from sample size AND consistency.
 HIGH_CONFIDENCE_MIN = 25
 MEDIUM_CONFIDENCE_MIN = 10
 CONFIDENCE_THRESHOLDS_DOC = (
-    f"High: >= {HIGH_CONFIDENCE_MIN} postings (strong sample); "
-    f"Medium: {MEDIUM_CONFIDENCE_MIN}-{HIGH_CONFIDENCE_MIN - 1} postings (partial evidence, share with caveat); "
-    f"Low: < {MEDIUM_CONFIDENCE_MIN} postings (thin evidence, directional only)."
+    f"Sample size: High >= {HIGH_CONFIDENCE_MIN}, Medium {MEDIUM_CONFIDENCE_MIN}-{HIGH_CONFIDENCE_MIN - 1}, "
+    f"Low < {MEDIUM_CONFIDENCE_MIN} relevant postings; downgraded one level when evidence is inconsistent "
+    "(wide pay spread IQR/median > 0.60, mixed pay periods, top-skill consensus < 20%, "
+    "> 30% missing dates/employers, or > 35% irrelevant postings filtered)."
 )
 
 COUNTRY_CURRENCY_MAP = {
@@ -38,7 +39,6 @@ COUNTRY_CURRENCY_MAP = {
     "nz": "NZD",
 }
 
-# Canonical skill alias table so spelling variants merge before per-posting deduplication.
 SKILL_ALIASES = {
     "postgres": "PostgreSQL",
     "postgresql": "PostgreSQL",
@@ -104,8 +104,13 @@ SKILL_ALIASES = {
     "natural language processing": "NLP",
     "llm": "LLMs",
     "llms": "LLMs",
+    "large language models": "LLMs",
+    "large language model": "LLMs",
     "genai": "Generative AI",
     "generative ai": "Generative AI",
+    "rag": "Retrieval Augmented Generation",
+    "retrieval augmented generation": "Retrieval Augmented Generation",
+    "retrieval-augmented generation": "Retrieval Augmented Generation",
     "scikit-learn": "scikit-learn",
     "sklearn": "scikit-learn",
     "pytorch": "PyTorch",
@@ -138,9 +143,16 @@ SKILL_ALIASES = {
 
 
 class PostingSkills(BaseModel):
-    """Skills extracted from a single posting in a batch."""
+    """Relevance judgment and skills extracted from a single posting in a batch."""
 
     posting_id: str = Field(description="The exact posting_id provided in the prompt.")
+    is_relevant: bool = Field(
+        default=True,
+        description=(
+            "True if this posting genuinely matches or closely relates to the target role; "
+            "False if it is off-topic or for a different profession."
+        ),
+    )
     skills: list[str] = Field(
         default_factory=list,
         description="Distinct technical and domain skills explicitly requested in this posting.",
@@ -159,11 +171,20 @@ class BatchAnalysisResult(BaseModel):
 
 
 def compute_confidence(supporting_count: int) -> ConfidenceLevel:
-    """Assign High / Medium / Low confidence purely from supporting posting count."""
+    """Assign base High / Medium / Low confidence from supporting posting count."""
     if supporting_count >= HIGH_CONFIDENCE_MIN:
         return "High"
     if supporting_count >= MEDIUM_CONFIDENCE_MIN:
         return "Medium"
+    return "Low"
+
+
+def _downgrade_confidence(level: ConfidenceLevel) -> ConfidenceLevel:
+    """Step confidence down one tier when evidence consistency is weak/mixed."""
+    if level == "High":
+        return "Medium"
+    if level == "Medium":
+        return "Low"
     return "Low"
 
 
@@ -176,6 +197,12 @@ def normalize_skill_name(raw_skill: str) -> str:
     if key in SKILL_ALIASES:
         return SKILL_ALIASES[key]
     return cleaned
+
+
+def _posting_key(job: dict[str, Any], index: int) -> str:
+    """Stable identifier used to correlate batch LLM outputs back to posting dicts."""
+    pid = str(job.get("id", "")).strip()
+    return pid if pid else f"item_{index}"
 
 
 def _parse_created_dt(value: Any) -> Optional[datetime]:
@@ -205,10 +232,7 @@ def _is_predicted_salary(posting: dict[str, Any]) -> bool:
 def _to_annual_salary(
     posting: dict[str, Any], currency: str
 ) -> tuple[Optional[float], Optional[str]]:
-    """Compute representative annual pay for one non-predicted posting.
-
-    Returns (annual_amount, normalization_note). Excludes predicted or missing salaries.
-    """
+    """Compute representative annual pay for one non-predicted posting."""
     if _is_predicted_salary(posting):
         return None, None
 
@@ -232,7 +256,6 @@ def _to_annual_salary(
     mid = sum(nums) / len(nums)
     desc = str(posting.get("description", "")).lower()
 
-    # Normalize obvious hourly / monthly rates to annual without inventing figures.
     hourly_hint = any(tok in desc for tok in ("per hour", "/hr", "/hour", "an hour", "hourly"))
     monthly_hint = any(tok in desc for tok in ("per month", "/month", "/mo", "a month", "monthly"))
 
@@ -243,36 +266,116 @@ def _to_annual_salary(
     return mid, None
 
 
+def compute_insight_confidences(
+    *,
+    total_postings: int,
+    fetched_count: int,
+    irrelevant_removed_count: int,
+    posted_last_30_days: int,
+    undated_count: int,
+    named_employer_postings: int,
+    salary_summary: dict[str, Any],
+    hourly_converted: int,
+    monthly_converted: int,
+    top_skills: list[dict[str, Any]],
+) -> dict[str, dict[str, str]]:
+    """Assign confidence tags & reasons using BOTH sample size and consistency."""
+    # 1. Demand & Volume
+    demand_level = compute_confidence(total_postings)
+    demand_reasons = [f"n={total_postings}"]
+    if total_postings > 0:
+        recent_share = posted_last_30_days / total_postings
+        undated_share = undated_count / total_postings
+        noise_share = irrelevant_removed_count / fetched_count if fetched_count > 0 else 0.0
+        if recent_share < 0.5 or undated_share > 0.3 or noise_share > 0.35:
+            demand_level = _downgrade_confidence(demand_level)
+            demand_reasons.append("downgraded for mixed recency/dates or high noise filtered")
+        else:
+            demand_reasons.append("consistent recent timestamps")
+
+    # 2. Compensation
+    disclosed = int(salary_summary.get("disclosed_count", 0))
+    comp_level = compute_confidence(disclosed)
+    comp_reasons = [f"n={disclosed} non-predicted"]
+    if disclosed >= 3:
+        median = salary_summary.get("median") or 0
+        q1 = salary_summary.get("q1")
+        q3 = salary_summary.get("q3")
+        iqr_ratio = ((q3 - q1) / median) if (median and q1 is not None and q3 is not None) else 0.0
+        mixed_periods = (hourly_converted + monthly_converted) > 0
+        if iqr_ratio > 0.6 or mixed_periods:
+            comp_level = _downgrade_confidence(comp_level)
+            comp_reasons.append(f"mixed pay signals (IQR/median={iqr_ratio:.2f})")
+        else:
+            comp_reasons.append(f"tight pay spread (IQR/median={iqr_ratio:.2f})")
+    elif disclosed > 0:
+        comp_reasons.append("directional sample (< 10 disclosures)")
+
+    # 3. Skills
+    skills_level = compute_confidence(total_postings)
+    skills_reasons = [f"n={total_postings}"]
+    if total_postings > 0:
+        top_share = float(top_skills[0]["share_pct"]) if top_skills else 0.0
+        if top_share < 20.0:
+            skills_level = _downgrade_confidence(skills_level)
+            skills_reasons.append(f"fragmented skills (top skill {top_share:.0f}% < 20%)")
+        else:
+            skills_reasons.append(f"clear top-skill consensus ({top_share:.0f}%)")
+
+    # 4. Top Employers
+    emp_level = compute_confidence(total_postings)
+    emp_reasons = [f"n={total_postings}"]
+    if total_postings > 0:
+        named_share = named_employer_postings / total_postings
+        if named_share < 0.7:
+            emp_level = _downgrade_confidence(emp_level)
+            emp_reasons.append(f"missing employer names ({named_share:.0%} named)")
+        else:
+            emp_reasons.append(f"{named_share:.0%} postings name an employer")
+
+    return {
+        "demand": {"level": demand_level, "reason": "; ".join(demand_reasons)},
+        "compensation": {"level": comp_level, "reason": "; ".join(comp_reasons)},
+        "skills": {"level": skills_level, "reason": "; ".join(skills_reasons)},
+        "employers": {"level": emp_level, "reason": "; ".join(emp_reasons)},
+    }
+
+
 def compute_market_stats(
     postings: list[dict[str, Any]],
     *,
     country_code: str = "us",
     preferred_currency: Optional[str] = None,
     now: Optional[datetime] = None,
+    top_skills: Optional[list[dict[str, Any]]] = None,
+    adzuna_total_count: Optional[int] = None,
+    fetched_count: Optional[int] = None,
+    irrelevant_removed_count: int = 0,
 ) -> dict[str, Any]:
-    """Compute demand, recency, top employers, salary quartiles, and confidence in Python."""
+    """Compute demand, recency, top employers, salary quartiles, and consistency-aware confidence."""
     total_postings = len(postings)
+    total_fetched = fetched_count if fetched_count is not None else total_postings
     ref_now = now or datetime.now(timezone.utc)
 
-    # Determine single target currency for all pay statistics.
     inferred_country = next(
         (str(p.get("country", "")).strip().lower() for p in postings if p.get("country")),
         country_code.strip().lower(),
     )
     currency = COUNTRY_CURRENCY_MAP.get(inferred_country, (preferred_currency or "USD").upper())
 
-    # 1. Demand & recency
     last_7 = 0
     last_14 = 0
     last_30 = 0
     undated = 0
     parsed_dates: list[datetime] = []
     employer_counter: Counter[str] = Counter()
+    named_employer_postings = 0
 
     for p in postings:
         company = str(p.get("company", "")).strip()
         if company and company.lower() not in {"unknown", "confidential", "n/a"}:
             employer_counter[company] += 1
+            named_employer_postings += 1
 
         dt = _parse_created_dt(p.get("created"))
         if dt is None:
@@ -291,7 +394,6 @@ def compute_market_stats(
         {"company": name, "count": count} for name, count in employer_counter.most_common(5)
     ]
 
-    # 2. Compensation (exclude Adzuna predicted salaries; single annual currency)
     predicted_excluded_count = 0
     annual_salaries: list[float] = []
     hourly_converted = 0
@@ -319,9 +421,8 @@ def compute_market_stats(
         salary_notes.append(f"Annualized {monthly_converted} monthly posting(s) at 12 months/year.")
 
     if disclosed_count == 0:
-        salary_status = "none"
         salary_summary = {
-            "status": salary_status,
+            "status": "none",
             "currency": currency,
             "period": "annual",
             "disclosed_count": 0,
@@ -332,13 +433,11 @@ def compute_market_stats(
             "median": None,
             "q3": None,
             "max": None,
-            "notes": salary_notes
-            + ["No non-predicted salary data disclosed in the fetched postings."],
+            "notes": salary_notes + ["No non-predicted salary data disclosed in the analysed postings."],
         }
     elif disclosed_count < 3:
-        salary_status = "insufficient"
         salary_summary = {
-            "status": salary_status,
+            "status": "insufficient",
             "currency": currency,
             "period": "annual",
             "disclosed_count": disclosed_count,
@@ -351,15 +450,19 @@ def compute_market_stats(
             "max": round(max(annual_salaries)),
             "notes": salary_notes
             + [
-                f"Little non-predicted salary data ({disclosed_count} posting(s)); "
+                f"Directional only: {disclosed_count} non-predicted salary posting(s); "
                 "quartiles cannot be computed reliably."
             ],
         }
     else:
-        salary_status = "ok"
         quartiles = statistics.quantiles(annual_salaries, n=4, method="inclusive")
+        directional_note = (
+            [f"Directional only: fewer than 10 postings ({disclosed_count}) disclose non-predicted pay."]
+            if disclosed_count < 10
+            else []
+        )
         salary_summary = {
-            "status": salary_status,
+            "status": "ok",
             "currency": currency,
             "period": "annual",
             "disclosed_count": disclosed_count,
@@ -370,18 +473,45 @@ def compute_market_stats(
             "median": round(statistics.median(annual_salaries)),
             "q3": round(quartiles[2]),
             "max": round(max(annual_salaries)),
-            "notes": salary_notes,
+            "notes": salary_notes + directional_note,
         }
 
-    # 3. Confidence tags assigned in Python from real counts
-    confidence = {
-        "demand": compute_confidence(total_postings),
-        "compensation": compute_confidence(disclosed_count),
-        "skills": compute_confidence(total_postings),
-        "employers": compute_confidence(total_postings),
+    skills_list = top_skills or []
+    conf_details = compute_insight_confidences(
+        total_postings=total_postings,
+        fetched_count=total_fetched,
+        irrelevant_removed_count=irrelevant_removed_count,
+        posted_last_30_days=last_30,
+        undated_count=undated,
+        named_employer_postings=named_employer_postings,
+        salary_summary=salary_summary,
+        hourly_converted=hourly_converted,
+        monthly_converted=monthly_converted,
+        top_skills=skills_list,
+    )
+
+    confidence = {k: v["level"] for k, v in conf_details.items()}
+
+    # Structured signals for hiring outlook so rating weighs demand vs inferred supply & pay.
+    iqr_spread = None
+    if salary_summary["median"] and salary_summary["q1"] is not None and salary_summary["q3"] is not None:
+        iqr_spread = round((salary_summary["q3"] - salary_summary["q1"]) / salary_summary["median"], 2)
+
+    outlook_signals = {
+        "adzuna_total_count": adzuna_total_count,
+        "postings_analysed": total_postings,
+        "unique_named_employers": len(employer_counter),
+        "posted_last_7_days": last_7,
+        "salary_disclosed_share_pct": disclosed_share_pct,
+        "salary_iqr_to_median_ratio": iqr_spread,
+        "supply_measurement": "Talent supply is not measured directly from job listings; inferred from demand, employer competition, skill specialization, and pay signals.",
     }
 
     return {
+        "country_code": inferred_country,
+        "adzuna_total_count": adzuna_total_count,
+        "postings_fetched": total_fetched,
+        "irrelevant_removed_count": irrelevant_removed_count,
         "total_postings": total_postings,
         "recency": {
             "posted_last_7_days": last_7,
@@ -394,15 +524,20 @@ def compute_market_stats(
         "top_employers": top_employers,
         "salary": salary_summary,
         "confidence": confidence,
+        "confidence_details": conf_details,
         "confidence_thresholds": CONFIDENCE_THRESHOLDS_DOC,
+        "outlook_signals": outlook_signals,
     }
 
 
 def merge_batch_results(
     batches: list[BatchAnalysisResult],
     total_postings: int,
+    *,
+    excluded_ids: Optional[set[str]] = None,
 ) -> dict[str, Any]:
-    """Merge per-batch skill extractions, guaranteeing each skill counts once per posting."""
+    """Merge per-batch skill extractions for relevant postings, counting each skill once per posting."""
+    excluded = excluded_ids or set()
     per_posting_skills: dict[str, set[str]] = {}
     themes: list[str] = []
     seen_themes: set[str] = set()
@@ -410,7 +545,7 @@ def merge_batch_results(
     for batch in batches:
         for entry in batch.postings:
             pid = str(entry.posting_id).strip()
-            if not pid:
+            if not pid or pid in excluded or not entry.is_relevant:
                 continue
             skill_set = per_posting_skills.setdefault(pid, set())
             for raw_skill in entry.skills:
@@ -446,6 +581,22 @@ def merge_batch_results(
     }
 
 
+def filter_relevant_postings(
+    postings: list[dict[str, Any]],
+    irrelevant_ids: set[str],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Split postings into (relevant, removed) using posting IDs flagged as off-topic."""
+    relevant: list[dict[str, Any]] = []
+    removed: list[dict[str, Any]] = []
+    for idx, job in enumerate(postings):
+        pid = _posting_key(job, idx)
+        if pid in irrelevant_ids:
+            removed.append(job)
+        else:
+            relevant.append(job)
+    return relevant, removed
+
+
 def analyse_postings_in_batches(
     postings: list[dict[str, Any]],
     *,
@@ -455,26 +606,28 @@ def analyse_postings_in_batches(
     batch_delay: float = 1.0,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
-    """Split postings into batches, extract skills via structured LLM output, and merge in Python."""
+    """Split postings into batches, filter relevance & extract skills via LLM, and merge in Python."""
     if not postings:
         return {
             "batch_size": batch_size,
             "batches_processed": 0,
             "raw_batches": [],
+            "irrelevant_ids": [],
+            "relevant_count": 0,
             "postings_with_skills": 0,
             "top_skills": [],
             "key_themes": [],
         }
 
     size = max(1, int(batch_size))
-    chunks = [postings[i : i + size] for i in range(0, len(postings), size)]
+    indexed_postings = [(_posting_key(job, idx), job) for idx, job in enumerate(postings)]
+    chunks = [indexed_postings[i : i + size] for i in range(0, len(indexed_postings), size)]
     llm = get_llm(temperature=0.0).with_structured_output(BatchAnalysisResult)
 
     batch_results: list[BatchAnalysisResult] = []
     for idx, chunk in enumerate(chunks):
         compact_lines: list[str] = []
-        for pos, job in enumerate(chunk):
-            pid = str(job.get("id") or f"batch{idx}_item{pos}").strip()
+        for pid, job in chunk:
             title = str(job.get("title", "")).strip()
             company = str(job.get("company", "")).strip()
             desc = re.sub(r"\s+", " ", str(job.get("description", "")).strip())[:350]
@@ -483,13 +636,16 @@ def analyse_postings_in_batches(
         messages = [
             SystemMessage(
                 content=(
-                    "You extract specific technical tools, languages, platforms, and core skills from job postings. "
-                    "For every posting_id in the batch, return canonical skill names "
-                    "(merge variants such as Postgres->PostgreSQL, JS->JavaScript, k8s->Kubernetes, "
-                    "MS Excel->Excel, PowerBI->Power BI, AI->Artificial Intelligence). "
-                    "Prefer concrete skills/tools (e.g. SQL, Python, Power BI, Tableau, Excel) over vague nouns. "
-                    "List each skill at most once per posting_id and only include skills present in the text. "
-                    "Also summarize 1-3 brief qualitative themes for the batch."
+                    "You evaluate job postings for relevance and extract technical/domain skills. "
+                    "For every posting_id in the batch:\n"
+                    "1. Set is_relevant=True if the job matches or closely relates to the target role; "
+                    "set is_relevant=False if it is clearly an unrelated profession/discipline.\n"
+                    "2. Extract canonical skill names (merge variants such as Postgres->PostgreSQL, "
+                    "JS->JavaScript, k8s->Kubernetes, MS Excel->Excel, PowerBI->Power BI, "
+                    "AI->Artificial Intelligence, LLM->LLMs, RAG->Retrieval Augmented Generation). "
+                    "Prefer concrete skills/tools over vague nouns, list each skill once per posting_id, "
+                    "and only include skills present in the text.\n"
+                    "3. Summarize 1-3 brief qualitative themes for the batch."
                 )
             ),
             HumanMessage(
@@ -506,10 +662,23 @@ def analyse_postings_in_batches(
         if idx < len(chunks) - 1 and batch_delay > 0:
             sleep_fn(batch_delay)
 
-    merged = merge_batch_results(batch_results, total_postings=len(postings))
+    irrelevant_ids = {
+        str(entry.posting_id).strip()
+        for batch in batch_results
+        for entry in batch.postings
+        if not entry.is_relevant and str(entry.posting_id).strip()
+    }
+    relevant_count = max(0, len(postings) - len(irrelevant_ids))
+    merged = merge_batch_results(
+        batch_results,
+        total_postings=relevant_count,
+        excluded_ids=irrelevant_ids,
+    )
     return {
         "batch_size": size,
         "batches_processed": len(chunks),
         "raw_batches": [b.model_dump() for b in batch_results],
+        "irrelevant_ids": sorted(irrelevant_ids),
+        "relevant_count": relevant_count,
         **merged,
     }

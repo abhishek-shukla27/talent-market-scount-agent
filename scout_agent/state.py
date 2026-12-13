@@ -21,6 +21,7 @@ class FetchAttempt(TypedDict):
     attempt: int
     query: dict[str, Any]
     raw_returned: int
+    total_available: Optional[int]
     new_unique: int
     total_unique: int
     error: Optional[str]
@@ -53,6 +54,7 @@ class ScoutState(TypedDict, total=False):
     # 3. Search & Fetch
     search_plan: SearchPlan
     postings: list[dict[str, Any]]
+    adzuna_total_count: Optional[int]
     fetch_attempts: list[FetchAttempt]
     retry_count: int
     enough_postings: bool

@@ -1,59 +1,114 @@
 {
   "role": "Data Analyst",
   "location": "Bangalore",
-  "summary": "Bangalore’s Data Analyst market is active, with 50 open roles and a steady flow of new listings. Salary data from five disclosed offers clusters around INR 1.45 M median, indicating competitive but attainable compensation. The mix of AI, data‑science, and BI tool requirements suggests a moderately competitive talent pool, yet the volume of postings makes hiring favourable.",
+  "summary": "The Bangalore market shows strong demand for Data Analysts, with 50 fresh listings from 44 employers over the past month. Salary information is limited, with only 5 postings disclosing pay (INR 600 k–1.95 m, median INR 1.45 m), suggesting standard compensation levels. Given the high employer competition and moderate pay, hiring is Competitive, though talent supply is not measured directly.",
   "insights": [
     {
       "category": "Demand & Volume",
-      "finding": "There are 50 active Data Analyst postings in Bangalore, with 16 added in the last week and all 50 posted within the past month, showing strong and fresh market activity.",
+      "finding": "Adzuna lists 201 Data Analyst jobs in Bangalore; we analyzed 50 recent postings, all dated within the last 30 days, with 18 posted in the last week.",
       "confidence": "High",
+      "confidence_reason": "n=50; consistent recent timestamps",
       "posting_count": 50
     },
     {
       "category": "Compensation",
-      "finding": "Five recent postings (10% of the sample) disclose annual salaries ranging from INR 600 k to INR 1.95 M, with a median of INR 1.45 M.",
+      "finding": "Only 5 postings (10%) disclose pay, ranging from INR 600 000 to INR 1 950 000, with a median of INR 1 450 000. Because fewer than 10 postings disclose, this band is directional only.",
       "confidence": "Low",
+      "confidence_reason": "n=5 non-predicted; tight pay spread (IQR/median=0.34)",
       "posting_count": 5
     },
     {
       "category": "Skills",
-      "finding": "Employers consistently seek AI, Data Science and SQL expertise, complemented by Power BI, Python, Azure and cloud‑oriented tools such as Databricks and PySpark.",
-      "confidence": "High",
+      "finding": "Artificial Intelligence (6 postings), Data Analytics (4), Data Science (4), Reporting (4), Analytics (3), Data Governance (3), Data Visualization (3), SQL (3).",
+      "confidence": "Medium",
+      "confidence_reason": "n=50; fragmented skills (top skill 12% < 20%)",
       "posting_count": 50
     },
     {
       "category": "Top Employers",
-      "finding": "The most active hiring firms are Eurofins GSC IT DC (3 roles), Smiths Detection (2), IBM (2) and Euromonitor (2).",
+      "finding": "Top hiring firms include Eurofins GSC IT DC (3 postings), Smiths Detection (2), Target (2), Cisco (2) and Euromonitor (2).",
       "confidence": "High",
+      "confidence_reason": "n=50; 100% postings name an employer",
       "posting_count": 50
     }
   ],
   "recommendations": {
-    "suggested_job_title": "Data Analyst",
-    "salary_band": "INR 1,100,000 - 1,600,000 / year (middle 50%; median INR 1,450,000)",
+    "suggested_job_title": "Data Analyst – Bangalore",
+    "salary_band": "Directional only (5 postings): INR 1,100,000 - 1,600,000 / year (middle 50%; median INR 1,450,000)",
     "top_skills": [
       "Artificial Intelligence",
-      "Data Science",
-      "SQL",
-      "Application Development",
-      "Business Intelligence",
       "Data Analytics",
+      "Data Science",
+      "Reporting",
+      "Analytics",
+      "Data Governance",
       "Data Visualization",
-      "Intelligent Automation"
+      "SQL"
+    ],
+    "top_skills_with_counts": [
+      {
+        "skill": "Artificial Intelligence",
+        "posting_count": 6,
+        "share_pct": 12.0
+      },
+      {
+        "skill": "Data Analytics",
+        "posting_count": 4,
+        "share_pct": 8.0
+      },
+      {
+        "skill": "Data Science",
+        "posting_count": 4,
+        "share_pct": 8.0
+      },
+      {
+        "skill": "Reporting",
+        "posting_count": 4,
+        "share_pct": 8.0
+      },
+      {
+        "skill": "Analytics",
+        "posting_count": 3,
+        "share_pct": 6.0
+      },
+      {
+        "skill": "Data Governance",
+        "posting_count": 3,
+        "share_pct": 6.0
+      },
+      {
+        "skill": "Data Visualization",
+        "posting_count": 3,
+        "share_pct": 6.0
+      },
+      {
+        "skill": "SQL",
+        "posting_count": 3,
+        "share_pct": 6.0
+      }
     ]
   },
   "hiring_outlook": {
-    "rating": "Favourable",
-    "reason": "High posting volume and recent listings signal robust demand for Data Analysts in Bangalore."
+    "rating": "Competitive",
+    "reason": "Demand is strong with 50 recent postings and 44 distinct employers, creating high competition for candidates, while pay is modestly disclosed and not premium, indicating a Competitive hiring outlook (talent supply is not measured directly)."
   },
   "run_notes": {
     "questions_asked": [],
     "answers_given": null,
+    "adzuna_total_count": 201,
+    "postings_fetched": 50,
+    "irrelevant_postings_removed": 0,
     "postings_analysed": 50,
     "non_predicted_salary_postings": 5,
     "predicted_salaries_excluded": 0,
-    "confidence_thresholds": "High: >= 25 postings (strong sample); Medium: 10-24 postings (partial evidence, share with caveat); Low: < 10 postings (thin evidence, directional only).",
+    "confidence_thresholds": "Sample size: High >= 25, Medium 10-24, Low < 10 relevant postings; downgraded one level when evidence is inconsistent (wide pay spread IQR/median > 0.60, mixed pay periods, top-skill consensus < 20%, > 30% missing dates/employers, or > 35% irrelevant postings filtered).",
     "api_errors": [],
-    "assumptions": []
+    "assumptions": [
+      "Currency: pay statistics are reported in single currency INR (from Adzuna 'in' endpoint).",
+      "Annual pay: all salary figures are normalized to annual pay; 0 Adzuna predicted salary estimate(s) were excluded.",
+      "Date range: searched postings from the last 30 days (fetched postings dated 2026-11-13 to 2026-12-13).",
+      "Fetch limit: Adzuna API requests were capped at 50 results per call (50 unique fetched, 0 irrelevant removed, 50 analysed out of 201 total Adzuna listings).",
+      "Supply signal: talent supply is not measured directly from job listings; hiring outlook is inferred from demand volume, employer competition, skill specialization, and pay signals."
+    ]
   }
 }

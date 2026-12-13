@@ -1,0 +1,118 @@
+{
+  "role": "Prompt Engineer",
+  "location": "Texas",
+  "summary": "In Texas, Prompt Engineer roles are in high demand, with 33 recent postings from a wide range of employers. The only disclosed salary is $140,000, which is directional, indicating premium compensation expectations for this niche skill set. Given the specialized nature of Prompt Engineering and LLM expertise, talent appears scarce, making hiring hard to fill (supply not measured directly).",
+  "insights": [
+    {
+      "category": "Demand & Volume",
+      "finding": "Adzuna lists 451 Prompt Engineer listings in Texas; our analysis covered 33 recent postings (13 in the last 7 days, 27 in the last 14 days).",
+      "confidence": "High",
+      "confidence_reason": "n=33; consistent recent timestamps",
+      "posting_count": 33
+    },
+    {
+      "category": "Compensation",
+      "finding": "Only one posting disclosed an annual salary of $140,000; with fewer than 10 disclosures, this figure is directional only.",
+      "confidence": "Low",
+      "confidence_reason": "n=1 non-predicted; directional sample (< 10 disclosures)",
+      "posting_count": 1
+    },
+    {
+      "category": "Skills",
+      "finding": "Artificial Intelligence (14 postings), LLMs (9 postings), Prompt Engineering (7 postings), Agentic AI (7 postings), Generative AI (6 postings).",
+      "confidence": "High",
+      "confidence_reason": "n=33; clear top-skill consensus (42%)",
+      "posting_count": 33
+    },
+    {
+      "category": "Top Employers",
+      "finding": "The most active employers are Photon (3 postings), Bright Vision Technologies (2), Marlabs LLC (2), TechniPros, LLC (2), and InfoVision, Inc. (2).",
+      "confidence": "High",
+      "confidence_reason": "n=33; 100% postings name an employer",
+      "posting_count": 33
+    }
+  ],
+  "recommendations": {
+    "suggested_job_title": "Prompt Engineer – Generative AI",
+    "salary_band": "Directional only — insufficient data (1 posting(s) at USD 140,000/year); verify locally.",
+    "top_skills": [
+      "Artificial Intelligence",
+      "LLMs",
+      "Agentic AI",
+      "Prompt Engineering",
+      "Generative AI",
+      "Java",
+      "Python",
+      "Retrieval Augmented Generation"
+    ],
+    "top_skills_with_counts": [
+      {
+        "skill": "Artificial Intelligence",
+        "posting_count": 14,
+        "share_pct": 42.4
+      },
+      {
+        "skill": "LLMs",
+        "posting_count": 9,
+        "share_pct": 27.3
+      },
+      {
+        "skill": "Agentic AI",
+        "posting_count": 7,
+        "share_pct": 21.2
+      },
+      {
+        "skill": "Prompt Engineering",
+        "posting_count": 7,
+        "share_pct": 21.2
+      },
+      {
+        "skill": "Generative AI",
+        "posting_count": 6,
+        "share_pct": 18.2
+      },
+      {
+        "skill": "Java",
+        "posting_count": 4,
+        "share_pct": 12.1
+      },
+      {
+        "skill": "Python",
+        "posting_count": 3,
+        "share_pct": 9.1
+      },
+      {
+        "skill": "Retrieval Augmented Generation",
+        "posting_count": 3,
+        "share_pct": 9.1
+      }
+    ]
+  },
+  "hiring_outlook": {
+    "rating": "Hard to fill",
+    "reason": "Demand is strong with 33 recent postings from 27 employers, and the skill set (Prompt Engineering, LLMs, Agentic AI) is highly specialized; combined with limited salary data, this suggests talent is scarce, making the market hard to fill. Talent supply is not measured directly."
+  },
+  "run_notes": {
+    "questions_asked": [
+      "Could you specify the engineering discipline (e.g., software, mechanical, civil) you're hiring for?",
+      "Do you have a specific city or region within Texas for this role?",
+      "What seniority level are you looking for (e.g., junior, mid, senior)?"
+    ],
+    "answers_given": "Prompt Engineer",
+    "adzuna_total_count": 451,
+    "postings_fetched": 50,
+    "irrelevant_postings_removed": 17,
+    "postings_analysed": 33,
+    "non_predicted_salary_postings": 1,
+    "predicted_salaries_excluded": 32,
+    "confidence_thresholds": "Sample size: High >= 25, Medium 10-24, Low < 10 relevant postings; downgraded one level when evidence is inconsistent (wide pay spread IQR/median > 0.60, mixed pay periods, top-skill consensus < 20%, > 30% missing dates/employers, or > 35% irrelevant postings filtered).",
+    "api_errors": [],
+    "assumptions": [
+      "Currency: pay statistics are reported in single currency USD (from Adzuna 'us' endpoint).",
+      "Annual pay: all salary figures are normalized to annual pay; 32 Adzuna predicted salary estimate(s) were excluded.",
+      "Date range: searched postings from the last 30 days (fetched postings dated 2026-11-16 to 2026-12-11).",
+      "Fetch limit: Adzuna API requests were capped at 50 results per call (50 unique fetched, 17 irrelevant removed, 33 analysed out of 451 total Adzuna listings).",
+      "Supply signal: talent supply is not measured directly from job listings; hiring outlook is inferred from demand volume, employer competition, skill specialization, and pay signals."
+    ]
+  }
+}

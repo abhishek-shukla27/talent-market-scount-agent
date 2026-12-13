@@ -163,7 +163,7 @@ def test_little_or_no_salary_data_never_invents_numbers():
     assert stats_none["salary"]["median"] is None
     assert "No non-predicted INR salary data" in _format_salary_band(stats_none["salary"])
 
-    # Only 2 non-predicted salaries -> "insufficient" (no quartiles invented)
+    # Only 2 non-predicted salaries -> "insufficient" (no quartiles invented, directional)
     two_real = [
         _posting("1", country="in", salary_min=800000, salary_max=1000000, predicted=False),
         _posting("2", country="in", salary_min=1200000, salary_max=1400000, predicted=False),
@@ -172,7 +172,17 @@ def test_little_or_no_salary_data_never_invents_numbers():
     assert stats_few["salary"]["status"] == "insufficient"
     assert stats_few["salary"]["q1"] is None
     assert stats_few["salary"]["q3"] is None
-    assert "Insufficient data" in _format_salary_band(stats_few["salary"])
+    assert "Directional only" in _format_salary_band(stats_few["salary"])
+
+    # 5 non-predicted salaries (< 10) -> quartiles computed, but still labeled directional
+    five_real = [
+        _posting(str(i), country="in", salary_min=800000 + i * 100000, salary_max=1000000 + i * 100000, predicted=False)
+        for i in range(5)
+    ]
+    stats_five = compute_market_stats(five_real, country_code="in")
+    assert stats_five["salary"]["status"] == "ok"
+    assert stats_five["salary"]["disclosed_count"] == 5
+    assert _format_salary_band(stats_five["salary"]).startswith("Directional only (5 postings):")
 
 
 def test_confidence_thresholds_and_pydantic_brief_json_and_markdown():
@@ -228,8 +238,9 @@ def test_confidence_thresholds_and_pydantic_brief_json_and_markdown():
     state = {
         "role": "Data Analyst",
         "location": "Bangalore",
-        "search_plan": {"country_code": "in"},
+        "search_plan": {"country_code": "in", "days_back": 30},
         "postings": postings,
+        "adzuna_total_count": 211,
         "clarifying_questions": [],
         "clarification_completed": False,
         "api_errors": [],
@@ -246,11 +257,17 @@ def test_confidence_thresholds_and_pydantic_brief_json_and_markdown():
         state.update(write_brief_node(state))
 
     brief = MarketBrief.model_validate(state["brief_json"])
+    assert brief.run_notes.adzuna_total_count == 211
     assert brief.run_notes.postings_analysed == 26
     assert brief.run_notes.non_predicted_salary_postings == 2
     assert brief.run_notes.predicted_salaries_excluded == 3
     assert brief.recommendations.top_skills == ["Power BI", "SQL"]
-    assert "Insufficient data" in brief.recommendations.salary_band
+    assert [s.posting_count for s in brief.recommendations.top_skills_with_counts] == [26, 26]
+    assert "Directional only" in brief.recommendations.salary_band
+    assert any("Currency:" in a for a in brief.run_notes.assumptions)
+    assert any("Annual pay:" in a for a in brief.run_notes.assumptions)
+    assert any("Date range:" in a for a in brief.run_notes.assumptions)
+    assert any("Fetch limit:" in a for a in brief.run_notes.assumptions)
 
     conf_by_cat = {ins.category: (ins.confidence, ins.posting_count) for ins in brief.insights}
     assert conf_by_cat["Demand & Volume"] == ("High", 26)
@@ -258,8 +275,77 @@ def test_confidence_thresholds_and_pydantic_brief_json_and_markdown():
     assert conf_by_cat["Skills"] == ("High", 26)
 
     md = state["brief_markdown"]
+    assert "**Adzuna Total Matching Listings (`count`)**: 211" in md
+    assert "Power BI (26/26 postings)" in md
     for heading in ("## Summary", "## Insights", "## Recommendations", "## Hiring Outlook", "## Run Notes"):
         assert heading in md
+
+
+def test_irrelevant_postings_removed_and_consistency_downgrades_confidence():
+    # 30 postings: 4 irrelevant (marked is_relevant=False), 26 relevant but with >30% missing companies
+    # and wide pay dispersion (IQR/median > 0.60) -> Employers & Compensation downgrade for inconsistency.
+    postings = [
+        _posting(
+            str(i),
+            company="" if i < 12 else f"Employer {i % 5}",
+            country="us",
+            salary_min=40000 if i % 2 == 0 else 180000,
+            salary_max=50000 if i % 2 == 0 else 200000,
+            predicted=False,
+        )
+        for i in range(30)
+    ]
+
+    class _FakeStructured:
+        def invoke(self, messages):
+            human_text = messages[1].content
+            pids = [
+                line.split("posting_id=")[1].split(" |")[0]
+                for line in human_text.splitlines()
+                if "posting_id=" in line
+            ]
+            return BatchAnalysisResult(
+                postings=[
+                    PostingSkills(
+                        posting_id=pid,
+                        is_relevant=(int(pid) >= 4),
+                        skills=["Python"] if int(pid) >= 4 else ["Sales"],
+                    )
+                    for pid in pids
+                ],
+                key_themes=["Mixed seniority"],
+            )
+
+    class _FakeLLM:
+        def with_structured_output(self, _schema):
+            return _FakeStructured()
+
+    state = {
+        "role": "Data Engineer",
+        "location": "Austin",
+        "search_plan": {"country_code": "us", "days_back": 30},
+        "postings": postings,
+        "adzuna_total_count": 120,
+        "assumptions": [],
+    }
+    with (
+        patch("scout_agent.analysis.get_llm", return_value=_FakeLLM()),
+        patch.dict("os.environ", {"ANALYSIS_BATCH_SIZE": "15", "ANALYSIS_BATCH_DELAY": "0"}),
+    ):
+        updated = analyse_batches_node(state)
+
+    stats = updated["computed_stats"]
+    assert stats["postings_fetched"] == 30
+    assert stats["irrelevant_removed_count"] == 4
+    assert stats["total_postings"] == 26
+    # 'Sales' from irrelevant postings must be excluded.
+    skill_names = {s["skill"] for s in stats["top_skills"]}
+    assert "Sales" not in skill_names
+    assert stats["top_skills"] == [{"skill": "Python", "count": 26, "share_pct": 100.0}]
+    # 26 relevant postings (>=25) would normally be High, but wide pay spread & missing companies downgrade to Medium.
+    assert stats["confidence"]["compensation"] == "Medium"
+    assert stats["confidence"]["employers"] == "Medium"
+    assert stats["confidence"]["demand"] == "High"
 
 
 def test_invoke_with_retry_waits_on_rate_limit():

@@ -91,15 +91,19 @@ Run tests:
 
 ## Confidence Thresholds
 
-Confidence tags are computed in Python (`compute_confidence` in `scout_agent/analysis.py`) purely from the count of real supporting postings for each dimension:
+Confidence tags are computed in Python (`compute_insight_confidences` in `scout_agent/analysis.py`) from **both** supporting posting count and evidence consistency:
 
-| Tag | Supporting Postings | Meaning |
+| Base Tag | Supporting Postings | Meaning |
 | --- | --- | --- |
 | `High` | `>= 25` | Strong sample across many postings; safe to share |
 | `Medium` | `10 - 24` | Partial evidence; share with a caveat |
 | `Low` | `< 10` | Thin evidence; directional only |
 
-Compensation confidence uses `disclosed_count` (non-predicted salary postings), so a run with 50 postings but only 6 real salary disclosures receives `High` confidence for Demand/Skills/Employers and `Low` confidence for Compensation.
+Consistency checks downgrade a dimension one level (`High -> Medium` or `Medium -> Low`) when evidence is mixed or noisy:
+- **Demand & Volume**: `< 50%` dated within 30 days, `> 30%` undated, or `> 35%` irrelevant postings removed.
+- **Compensation**: `IQR / median > 0.60` or mixed hourly/monthly pay periods. Bands with `< 10` non-predicted disclosures are explicitly labeled directional.
+- **Skills**: top skill appears in `< 20%` of postings.
+- **Top Employers**: `< 70%` of postings list a named employer.
 
 ## Sample Runs
 
